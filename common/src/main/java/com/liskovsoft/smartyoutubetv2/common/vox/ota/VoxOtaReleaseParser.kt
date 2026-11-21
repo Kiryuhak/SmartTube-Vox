@@ -2,6 +2,7 @@ package com.liskovsoft.smartyoutubetv2.common.vox.ota
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 
 /**
  * Парсер информации о релизах и обновлениях из GitHub API и JSON-манифестов.
@@ -642,5 +643,24 @@ object VoxOtaReleaseParser {
         return text.lines()
             .map { it.trim().removePrefix("-").removePrefix("*").trim() }
             .filter { it.isNotBlank() }
+    }
+
+    @JvmStatic
+    fun isTrustedDownloadUrl(urlStr: String): Boolean {
+        return try {
+            val uri = URI(urlStr)
+            val scheme = uri.scheme?.lowercase()
+            val host = uri.host?.lowercase() ?: return false
+            (scheme == "https") && (
+                host == "github.com" ||
+                host.endsWith(".github.com") ||
+                host == "objects.githubusercontent.com" ||
+                host == "raw.githubusercontent.com" ||
+                host == "localhost" ||
+                host == "127.0.0.1"
+            )
+        } catch (e: Exception) {
+            false
+        }
     }
 }

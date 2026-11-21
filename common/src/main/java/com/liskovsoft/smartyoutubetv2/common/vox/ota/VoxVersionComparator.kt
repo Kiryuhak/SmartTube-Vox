@@ -210,6 +210,8 @@ object VoxVersionComparator {
                 if (target.isQa) return false
                 // Стабильный клиент на стабильной версии никогда не видит pre-release сборки
                 if (!curr.isPreRelease && target.isPreRelease) return false
+                // Пользователь VOX 11/12+, переключившийся на STABLE, никогда не получает новые pre-release сборки
+                if (curr.voxMajor >= 11 && curr.stage == VoxReleaseStage.BETA && target.isPreRelease) return false
             }
             VoxUpdateChannel.BETA -> {
                 // Бета клиент никогда не видит QA обновления
