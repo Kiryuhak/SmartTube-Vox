@@ -119,6 +119,8 @@ def validate_apk_file(apk_path, expected_signer=EXPECTED_SIGNER):
             report["error"] = f"apksigner execution error: {str(e)}"
     else:
         report["details"]["apksigner"] = "NOT_FOUND_HOST"
+        report["status"] = "BLOCKED"
+        report["error"] = "apksigner not found on host: cannot verify APK cryptographic signatures"
 
     return report
 
@@ -287,6 +289,18 @@ def run_validator(apk_path=None, stable_manifest=None, beta_manifest=None, legac
         promotion_plan = simulate_channel_promotion_and_rollback(stable_manifest, beta_manifest or stable_manifest)
         results["promotion_and_rollback_plan"] = promotion_plan
         results["gates"]["rollback_plan"] = promotion_plan["verdict"]
+
+    # Compute overall verdict rigorously fail-closed
+    gate_statuses = list(results["gates"].values())
+    if not gate_statuses:
+        results["overall_verdict"] = "BLOCKED"
+        results["error"] = "No validation gates executed: required inputs missing"
+    elif any(s == "FAIL" for s in gate_statuses):
+        results["overall_verdict"] = "FAIL"
+    elif any(s == "BLOCKED" for s in gate_statuses):
+        results["overall_verdict"] = "BLOCKED"
+    else:
+        results["overall_verdict"] = "PASS"
 
     if out_json:
         os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)

@@ -7,6 +7,7 @@ import os
 import sys
 import json
 import unittest
+from unittest import mock
 import tempfile
 import shutil
 
@@ -186,6 +187,17 @@ class TestVoxReleaseValidator(unittest.TestCase):
         self.assertEqual(res["gates"]["legacy_manifest"], "PASS")
         self.assertEqual(res["gates"]["rollback_plan"], "PASS")
         self.assertTrue(os.path.exists(report_path))
+
+    def test_empty_inputs_returns_blocked(self):
+        res = run_validator()
+        self.assertEqual(res["overall_verdict"], "BLOCKED")
+        self.assertIn("error", res)
+
+    def test_missing_apksigner_returns_blocked(self):
+        with mock.patch("vox_release_validator.find_apksigner", return_value=None):
+            res = validate_apk_file(CANDIDATE_APK)
+            self.assertEqual(res["status"], "BLOCKED")
+            self.assertIn("apksigner not found", res["error"])
 
 if __name__ == "__main__":
     unittest.main()
