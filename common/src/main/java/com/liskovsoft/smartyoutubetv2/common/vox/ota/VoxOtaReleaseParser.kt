@@ -651,9 +651,22 @@ object VoxOtaReleaseParser {
             val uri = URI(urlStr)
             val scheme = uri.scheme?.lowercase() ?: return false
             val host = uri.host?.lowercase() ?: return false
+
+            // Reject user credentials embedded in URL
+            if (!uri.userInfo.isNullOrBlank()) {
+                return false
+            }
+
             if (host == "localhost" || host == "127.0.0.1") {
                 return scheme == "http" || scheme == "https"
             }
+
+            // External hosts must be HTTPS on standard port (default -1 or 443)
+            val isStandardPort = uri.port == -1 || uri.port == 443
+            if (!isStandardPort) {
+                return false
+            }
+
             (scheme == "https") && (
                 host == "github.com" ||
                 host.endsWith(".github.com") ||
