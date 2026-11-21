@@ -659,8 +659,8 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     });
     const { code } = await authRes.json();
 
-    // Tamper code signature by modifying last byte
-    const tamperedCode = code.slice(0, -2) + (code.endsWith('A') ? 'B' : 'A') + code.slice(-1);
+    // Tamper code signature by modifying last byte (guaranteed mismatch for all base64url characters)
+    const tamperedCode = code.slice(0, -1) + (code.endsWith('A') ? 'B' : 'A');
 
     const tamperedRes = await fetch(`${SERVER_URL}/oauth/token`, {
       method: 'POST',

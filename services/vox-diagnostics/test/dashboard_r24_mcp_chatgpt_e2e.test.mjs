@@ -66,7 +66,9 @@ describe('VOX12-R24 Track A: Real Historical QA Evidence & Issue Registry', () =
     assert.ok(sample.source_timestamp, 'Must have source_timestamp');
     assert.ok(Array.isArray(sample.evidence_refs) && sample.evidence_refs.length > 0, 'Must have evidence_refs');
     assert.equal(sample.redacted, true, 'Must be marked redacted: true');
-    assert.equal(sample.sync_freshness, 'LOCAL_HISTORICAL');
+    assert.ok(sample.sync_freshness === 'STALE' || sample.sync_freshness === 'LOCAL_HISTORICAL', 'Must be STALE or LOCAL_HISTORICAL');
+    assert.equal(sample.data_mode, 'HISTORICAL_SNAPSHOT', 'Must have data_mode: HISTORICAL_SNAPSHOT');
+    assert.ok(sample.last_ingested_at, 'Must have last_ingested_at timestamp');
     assert.equal(sample.is_synthetic, false, 'Historical records must have is_synthetic: false');
   });
 
@@ -78,7 +80,9 @@ describe('VOX12-R24 Track A: Real Historical QA Evidence & Issue Registry', () =
     for (const syn of synthetic) {
       assert.equal(syn.is_synthetic, true, 'Synthetic fixtures must have is_synthetic: true');
       assert.equal(syn.source_kind, 'SYNTHETIC');
-      assert.equal(syn.sync_freshness, 'LOCAL_HISTORICAL');
+      assert.ok(syn.sync_freshness === 'STALE' || syn.sync_freshness === 'LOCAL_HISTORICAL', 'Must be STALE or LOCAL_HISTORICAL');
+      assert.equal(syn.data_mode, 'HISTORICAL_SNAPSHOT', 'Must have data_mode: HISTORICAL_SNAPSHOT');
+      assert.ok(syn.last_ingested_at, 'Must have last_ingested_at');
     }
   });
 

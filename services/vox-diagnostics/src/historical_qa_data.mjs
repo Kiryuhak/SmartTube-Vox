@@ -31,7 +31,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "WARN",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка сети при проверке обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "reason": "NETWORK_TIMEOUT",
           "sessionId": "sess-old-ota"
@@ -42,7 +42,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "WARN",
         "category": "DOWNLOAD",
         "code": "DOWNLOAD_STATE_INCONSISTENT",
-        "message": "Несоответствие состояния загрузки",
+        "message": "\u041d\u0435\u0441\u043e\u043e\u0442\u0432\u0435\u0442\u0441\u0442\u0432\u0438\u0435 \u0441\u043e\u0441\u0442\u043e\u044f\u043d\u0438\u044f \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438",
         "context": {
           "downloadId": "dl-old-1",
           "state": "FAILED"
@@ -53,7 +53,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_OUT_OF_MEMORY",
-        "message": "Сбой воспроизведения ExoPlayer: OutOfMemoryError",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer: OutOfMemoryError",
         "context": {
           "causeClass": "OutOfMemoryError",
           "maxHeapMb": "256",
@@ -78,8 +78,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-4D15A94E.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-82E64C77",
@@ -102,7 +104,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -117,7 +119,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -132,7 +134,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -146,7 +148,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_RATE_LIMIT",
-        "message": "Ошибка процесса обновления: Сервер временно ограничил частоту проверок. Попробуйте позже.",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u043b \u0447\u0430\u0441\u0442\u043e\u0442\u0443 \u043f\u0440\u043e\u0432\u0435\u0440\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.",
         "context": {
           "errorCode": "RATE_LIMIT",
           "stage": "HTTP",
@@ -162,7 +164,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -177,7 +179,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -188,7 +190,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -199,7 +201,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -210,7 +212,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -221,7 +223,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -232,7 +234,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -243,7 +245,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -254,7 +256,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "DOWNLOAD",
         "code": "DOWNLOAD_FAILED",
-        "message": "Ошибка загрузки перевода",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u043f\u0435\u0440\u0435\u0432\u043e\u0434\u0430",
         "context": {
           "stage": "PREPARING_TRANSLATION",
           "errorCategory": "TRANSLATION_FAILED",
@@ -273,7 +275,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -284,7 +286,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -295,7 +297,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -376,7 +378,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -457,7 +459,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -468,7 +470,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -479,7 +481,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -490,7 +492,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -501,7 +503,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -512,7 +514,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -523,7 +525,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -534,7 +536,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -545,7 +547,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -556,7 +558,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -567,7 +569,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -578,7 +580,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -589,7 +591,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "context": {
           "errorCode": "NETWORK_ERROR",
           "reason": "VoxOtaException"
@@ -603,8 +605,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-82E64C77.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-ACE7107E",
@@ -627,7 +631,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "INFO",
         "category": "OTA",
         "code": "OTA_CHECK_STARTED",
-        "message": "Автоматическая проверка обновлений в канале AUTO_BETA",
+        "message": "\u0410\u0432\u0442\u043e\u043c\u0430\u0442\u0438\u0447\u0435\u0441\u043a\u0430\u044f \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439 \u0432 \u043a\u0430\u043d\u0430\u043b\u0435 AUTO_BETA",
         "context": {
           "channel": "AUTO_BETA"
         }
@@ -640,8 +644,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-ACE7107E.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-BAE1F61E",
@@ -664,7 +670,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "repeatCount": 3,
         "context": {
           "rendererIndex": "-1",
@@ -680,7 +686,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_RATE_LIMIT",
-        "message": "Ошибка процесса обновления: Сервер временно ограничил частоту проверок. Попробуйте позже.",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u043b \u0447\u0430\u0441\u0442\u043e\u0442\u0443 \u043f\u0440\u043e\u0432\u0435\u0440\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.",
         "context": {
           "errorCode": "RATE_LIMIT",
           "stage": "HTTP",
@@ -696,7 +702,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -711,7 +717,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 7,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -723,7 +729,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "DOWNLOAD",
         "code": "DOWNLOAD_FAILED",
-        "message": "Ошибка загрузки перевода",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u043f\u0435\u0440\u0435\u0432\u043e\u0434\u0430",
         "context": {
           "stage": "PREPARING_TRANSLATION",
           "errorCategory": "TRANSLATION_FAILED",
@@ -742,7 +748,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 3,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -762,7 +768,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -781,7 +787,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "repeatCount": 13,
         "context": {
           "errorCode": "NETWORK_ERROR",
@@ -796,8 +802,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-BAE1F61E.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-BDDBE424",
@@ -820,7 +828,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "repeatCount": 3,
         "context": {
           "rendererIndex": "-1",
@@ -836,7 +844,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_RATE_LIMIT",
-        "message": "Ошибка процесса обновления: Сервер временно ограничил частоту проверок. Попробуйте позже.",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u043b \u0447\u0430\u0441\u0442\u043e\u0442\u0443 \u043f\u0440\u043e\u0432\u0435\u0440\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.",
         "context": {
           "errorCode": "RATE_LIMIT",
           "stage": "HTTP",
@@ -852,7 +860,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -867,7 +875,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 7,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -879,7 +887,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "DOWNLOAD",
         "code": "DOWNLOAD_FAILED",
-        "message": "Ошибка загрузки перевода",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u043f\u0435\u0440\u0435\u0432\u043e\u0434\u0430",
         "context": {
           "stage": "PREPARING_TRANSLATION",
           "errorCategory": "TRANSLATION_FAILED",
@@ -898,7 +906,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 3,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -980,7 +988,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -1061,7 +1069,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "repeatCount": 13,
         "context": {
           "errorCode": "NETWORK_ERROR",
@@ -1076,8 +1084,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-BDDBE424.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-D0DF1A08",
@@ -1100,7 +1110,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "WARN",
         "category": "PLAYER",
         "code": "PLAYER_REBUFFER",
-        "message": "Буферизация воспроизведения",
+        "message": "\u0411\u0443\u0444\u0435\u0440\u0438\u0437\u0430\u0446\u0438\u044f \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f",
         "context": {
           "rootCause": "BUFFER_POLICY_TOO_SMALL",
           "selectedHeight": "2160",
@@ -1122,8 +1132,10 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-D0DF1A08.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   },
   {
     "reportId": "VOX-D134CD89",
@@ -1146,7 +1158,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "repeatCount": 3,
         "context": {
           "rendererIndex": "-1",
@@ -1162,7 +1174,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_RATE_LIMIT",
-        "message": "Ошибка процесса обновления: Сервер временно ограничил частоту проверок. Попробуйте позже.",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u0421\u0435\u0440\u0432\u0435\u0440 \u0432\u0440\u0435\u043c\u0435\u043d\u043d\u043e \u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0438\u043b \u0447\u0430\u0441\u0442\u043e\u0442\u0443 \u043f\u0440\u043e\u0432\u0435\u0440\u043e\u043a. \u041f\u043e\u043f\u0440\u043e\u0431\u0443\u0439\u0442\u0435 \u043f\u043e\u0437\u0436\u0435.",
         "isHistorical": true,
         "context": {
           "errorCode": "RATE_LIMIT",
@@ -1179,7 +1191,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "PLAYER",
         "code": "PLAYER_HTTP_ERROR",
-        "message": "Сбой воспроизведения ExoPlayer",
+        "message": "\u0421\u0431\u043e\u0439 \u0432\u043e\u0441\u043f\u0440\u043e\u0438\u0437\u0432\u0435\u0434\u0435\u043d\u0438\u044f ExoPlayer",
         "context": {
           "rendererIndex": "-1",
           "sourceType": "HTTP",
@@ -1194,7 +1206,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 7,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -1206,7 +1218,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "DOWNLOAD",
         "code": "DOWNLOAD_FAILED",
-        "message": "Ошибка загрузки перевода",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0438 \u043f\u0435\u0440\u0435\u0432\u043e\u0434\u0430",
         "context": {
           "stage": "PREPARING_TRANSLATION",
           "errorCategory": "TRANSLATION_FAILED",
@@ -1225,7 +1237,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "repeatCount": 3,
         "context": {
           "errorCode": "HTTP_ERROR",
@@ -1245,7 +1257,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка HTTP-сервера обновлений",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 HTTP-\u0441\u0435\u0440\u0432\u0435\u0440\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u0439",
         "context": {
           "errorCode": "HTTP_ERROR",
           "reason": "VoxOtaException"
@@ -1264,7 +1276,7 @@ export const HISTORICAL_QA_DATA = [
         "level": "ERROR",
         "category": "OTA",
         "code": "OTA_FAILED",
-        "message": "Ошибка процесса обновления: Ошибка сети при проверке обновления",
+        "message": "\u041e\u0448\u0438\u0431\u043a\u0430 \u043f\u0440\u043e\u0446\u0435\u0441\u0441\u0430 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f: \u041e\u0448\u0438\u0431\u043a\u0430 \u0441\u0435\u0442\u0438 \u043f\u0440\u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u043a\u0435 \u043e\u0431\u043d\u043e\u0432\u043b\u0435\u043d\u0438\u044f",
         "repeatCount": 13,
         "context": {
           "errorCode": "NETWORK_ERROR",
@@ -1279,7 +1291,9 @@ export const HISTORICAL_QA_DATA = [
       "test/fixtures/vox-diagnostic-VOX-D134CD89.json"
     ],
     "redacted": true,
-    "sync_freshness": "LOCAL_HISTORICAL",
-    "is_synthetic": false
+    "sync_freshness": "STALE",
+    "is_synthetic": false,
+    "data_mode": "HISTORICAL_SNAPSHOT",
+    "last_ingested_at": "2026-11-21T18:00:00Z"
   }
 ];
