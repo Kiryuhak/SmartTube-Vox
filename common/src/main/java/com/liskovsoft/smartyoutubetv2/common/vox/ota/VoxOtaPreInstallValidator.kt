@@ -54,7 +54,8 @@ object VoxOtaPreInstallValidator {
         expectedSha256: String? = null,
         expectedContentLength: Long? = null,
         primaryAbi: String? = null,
-        allowDowngrade: Boolean = false
+        allowDowngrade: Boolean = false,
+        expectedCertificateSha256: String? = null
     ): ValidationResult {
         // 1. Проверка существования файла
         if (!apkFile.exists() || !apkFile.isFile) {
@@ -234,6 +235,21 @@ object VoxOtaPreInstallValidator {
             }
         }
 
+        // 8b. Проверка соответствия ожидаемому отпечатку сертификата (если передан из манифеста)
+        if (!expectedCertificateSha256.isNullOrBlank()) {
+            val apkSigs = VoxOtaSecurityVerifier.getApkSignaturesSha256(context, apkFile)
+            if (apkSigs.isNotEmpty()) {
+                val matches = apkSigs.any { it.equals(expectedCertificateSha256, ignoreCase = true) }
+                if (!matches) {
+                    return fail(
+                        VoxOtaErrorCode.SIGNATURE_MISMATCH,
+                        "Сертификат подписи APK (${apkSigs.first()}) не совпадает с заявленным в манифесте ($expectedCertificateSha256)",
+                        mapOf("actualSigner" to apkSigs.first(), "expectedSigner" to expectedCertificateSha256)
+                    )
+                }
+            }
+        }
+
         VoxSafeLogger.info(
             VoxLogCategory.OTA,
             VoxLogCode.OTA_PRE_VALIDATION_PASSED,
@@ -256,9 +272,10 @@ object VoxOtaPreInstallValidator {
         expectedSha256: String? = null,
         expectedContentLength: Long? = null,
         primaryAbi: String? = null,
-        allowDowngrade: Boolean = false
+        allowDowngrade: Boolean = false,
+        expectedCertificateSha256: String? = null
     ) {
-        val result = validate(context, apkFile, expectedSha256, expectedContentLength, primaryAbi, allowDowngrade)
+        val result = validate(context, apkFile, expectedSha256, expectedContentLength, primaryAbi, allowDowngrade, expectedCertificateSha256)
         if (!result.isValid) {
             throw VoxOtaException(
                 code = result.errorCode ?: VoxOtaErrorCode.APK_INVALID,

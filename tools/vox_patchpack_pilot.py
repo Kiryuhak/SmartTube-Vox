@@ -371,15 +371,23 @@ class PatchpackPilot:
         return results
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Run VOX Patchpack Pilot")
+    parser.add_argument("--repo-dir", default=r"C:\Dev\SmartTube")
+    parser.add_argument("--manifest", default=r"C:\Dev\_vox_164_m1\tools\vox_patchpack\manifest_portable.json")
+    parser.add_argument("--scratch-dir", default=r"C:\Dev\SmartTube-VOX-Private\private-qa\evidence\vox12-r7\scratch_pilot")
+    parser.add_argument("--out", default=r"C:\Dev\SmartTube-VOX-Private\private-qa\evidence\vox12-r7\patchpack_r7_gate_result.json")
+    args = parser.parse_args()
+
     pilot = PatchpackPilot(
-        repo_dir=r"C:\Dev\SmartTube",
-        manifest_path=r"C:\Dev\_vox_164_m1\tools\vox_patchpack\manifest_portable.json",
-        scratch_dir=r"C:\Dev\SmartTube-VOX-Private\private-qa\evidence\vox12-r6\scratch_pilot"
+        repo_dir=args.repo_dir,
+        manifest_path=args.manifest,
+        scratch_dir=args.scratch_dir
     )
     res = pilot.run_full_pilot()
     print(json.dumps(res, indent=2))
     
-    out_file = r"C:\Dev\SmartTube-VOX-Private\private-qa\evidence\vox12-r6\patchpack_pilot_result.json"
-    with open(out_file, "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=2)
-    print(f"Results written to {out_file}")
+    print(f"Results written to {args.out}")

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "channel": "stable",
+  "versionName": "32.71-vox.11",
+  "versionCode": 2461014,
+  "packageName": "io.github.kiryuhak.smarttubevot.stable",
+  "minSdk": 19,
+  "releaseStatus": "published",
+  "releaseDate": "2026-11-20",
+  "assets": [
+    {
+      "name": "SmartTube_vot_32.71-vox.11_2461014_universal_SIGNED.apk",
+      "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.71-vox.11/SmartTube_vot_32.71-vox.11_2461014_universal_SIGNED.apk",
+      "sizeBytes": 67832239,
+      "sha256": "890c7f94567c584e43a97a3a4ddb2657a4f8721dbe8fdae433bdf18e1b24aa74",
+      "certificateSha256": "e07a27097e3ed7b74b3aceb457348e84474930a050e4f2e21d4a6465bd383a2d",
+      "abi": "universal"
+    }
+  ],
+  "changelog": [
+    "VOX 11 Official Public Stable Release"
+  ]
+}

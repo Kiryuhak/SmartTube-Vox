@@ -106,6 +106,7 @@ class VoxUpdateChannelManager private constructor(private val context: Context) 
      * Для STABLE: stable.json -> fallback smarttube_vox.json
      * Для BETA: beta.json + stable.json -> fallback smarttube_vox.json
      */
+    @JvmOverloads
     fun resolveManifestUrls(baseOverride: String? = null): List<String> {
         val base = baseOverride?.trimEnd('/') ?: "https://github.com/Kiryuhak/SmartTube-Vox/releases/latest/download"
         val channel = getUpdateChannel()

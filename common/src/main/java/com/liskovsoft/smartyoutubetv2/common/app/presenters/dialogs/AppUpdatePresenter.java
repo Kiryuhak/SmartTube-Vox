@@ -24,6 +24,7 @@ import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaException;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaUpdateManager;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxReleaseAsset;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxReleaseInfo;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannel;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannelManager;
 
 import java.io.File;
@@ -74,12 +75,17 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
         }
 
         String currentVersion = AppInfoHelpers.getAppVersionName(getContext());
-        com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannel channel =
-                com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannelManager.instance(getContext()).getUpdateChannel();
+        VoxUpdateChannelManager channelManager = VoxUpdateChannelManager.instance(getContext());
+        VoxUpdateChannel channel = channelManager.getUpdateChannel();
+
+        List<String> resolvedUrls = channelManager.resolveManifestUrls();
+        String[] manifestUrls = (resolvedUrls != null && !resolvedUrls.isEmpty())
+                ? resolvedUrls.toArray(new String[0])
+                : mUpdateManifestUrls;
 
         VoxOtaUpdateManager.instance(getContext()).checkForUpdates(
                 currentVersion,
-                mUpdateManifestUrls,
+                manifestUrls,
                 channel,
                 mIsForceCheck,
                 new VoxOtaUpdateManager.Callback() {

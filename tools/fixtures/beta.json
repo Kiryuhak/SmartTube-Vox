@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "channel": "beta",
+  "versionName": "32.75-vox.12-beta.1",
+  "versionCode": 2462001,
+  "packageName": "io.github.kiryuhak.smarttubevot.stable",
+  "minSdk": 19,
+  "releaseStatus": "published",
+  "releaseDate": "2026-11-21",
+  "assets": [
+    {
+      "name": "SmartTube_vot_32.75-vox.12-beta.1_2462001_universal_SIGNED.apk",
+      "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.75-vox.12-beta.1/SmartTube_vot_32.75-vox.12-beta.1_2462001_universal_SIGNED.apk",
+      "sizeBytes": 68000000,
+      "sha256": "aaaa1111222233334444555566667777888899990000aaaabbbbccccddddeeee",
+      "certificateSha256": "e07a27097e3ed7b74b3aceb457348e84474930a050e4f2e21d4a6465bd383a2d",
+      "abi": "universal"
+    }
+  ],
+  "changelog": [
+    "VOX 12 Beta: Experimental features and UI enhancements"
+  ]
+}

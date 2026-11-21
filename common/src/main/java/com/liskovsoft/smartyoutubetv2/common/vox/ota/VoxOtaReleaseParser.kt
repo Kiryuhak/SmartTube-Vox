@@ -351,27 +351,41 @@ object VoxOtaReleaseParser {
         installedVersionCode: Long = 0L
     ): VoxReleaseInfo {
         val schemaVer = root.optInt("schemaVersion", 1)
-        val manifestChannel = root.optString("channel", "stable").lowercase().trim()
+        if (schemaVer != 1) {
+            throw VoxOtaException(
+                VoxOtaErrorCode.RELEASE_PARSE_FAILED,
+                "Unsupported manifest schemaVersion $schemaVer (expected 1)",
+                VoxOtaStage.PARSE
+            )
+        }
+        val manifestChannel = root.optString("channel", "").lowercase().trim()
+        if (manifestChannel != "stable" && manifestChannel != "beta" && manifestChannel != "qa") {
+            throw VoxOtaException(
+                VoxOtaErrorCode.CHANNEL_MISMATCH,
+                "Invalid or missing manifest channel: '$manifestChannel'",
+                VoxOtaStage.PARSE
+            )
+        }
         val versionName = root.getString("versionName")
         val versionCode = root.getLong("versionCode")
-        val pkgName = root.optString("packageName", "")
+        val pkgName = root.optString("packageName", "").trim()
         val minSdk = root.optInt("minSdk", 19)
-        val releaseStatus = root.optString("releaseStatus", "published")
+        val releaseStatus = root.optString("releaseStatus", "published").lowercase().trim()
 
-        // Fail-closed на отозванный релиз
-        if (releaseStatus.equals("revoked", ignoreCase = true)) {
+        // Fail-closed на статус отличный от published (revoked, draft, etc.)
+        if (releaseStatus != "published") {
             throw VoxOtaException(
                 VoxOtaErrorCode.RELEASE_NOT_FOUND,
-                "Release $versionName is marked as revoked on server",
+                "Release $versionName status is '$releaseStatus' (not published)",
                 VoxOtaStage.PARSE
             )
         }
 
-        // Проверка соответствия пакета приложения
-        if (pkgName.isNotEmpty() && pkgName != "io.github.kiryuhak.smarttubevot.stable") {
+        // Проверка соответствия пакета приложения: обязательно валидный и не пустой
+        if (pkgName.isEmpty() || (pkgName != "io.github.kiryuhak.smarttubevot.stable" && pkgName != "io.github.kiryuhak.smarttubevot.beta")) {
             throw VoxOtaException(
                 VoxOtaErrorCode.PACKAGE_MISMATCH,
-                "Manifest package '$pkgName' does not match expected 'io.github.kiryuhak.smarttubevot.stable'",
+                "Manifest package '$pkgName' does not match allowed SmartTube packages",
                 VoxOtaStage.PARSE
             )
         }

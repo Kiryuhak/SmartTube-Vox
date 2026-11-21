@@ -518,18 +518,22 @@ class VoxOtaUpdateManager(private val context: Context) {
                 }
                 val elapsedMs = System.currentTimeMillis() - startTime
 
-                // Проверка контрольной суммы SHA-256 (если доступна в манифесте релиза)
-                val sumsUrl = release.sha256SumsUrl ?: VoxReleaseAssetSelector.findSha256SumsAsset(release.assets)?.downloadUrl
-                var expectedSha256: String? = null
-                if (!sumsUrl.isNullOrBlank()) {
-                    try {
-                        val sumsContent = downloadString(sumsUrl)
-                        val sumsMap = VoxOtaSecurityVerifier.parseSha256Sums(sumsContent)
-                        expectedSha256 = sumsMap[asset.name]
-                    } catch (sumErr: Throwable) {
-                        Log.w(TAG, "SHA256SUMS check skipped due to error: ${sumErr.message}")
+                // Проверка контрольной суммы SHA-256 (из типизированного ассета или SHA256SUMS)
+                var expectedSha256: String? = asset.sha256?.takeIf { it.isNotBlank() }
+                if (expectedSha256.isNullOrBlank()) {
+                    val sumsUrl = release.sha256SumsUrl ?: VoxReleaseAssetSelector.findSha256SumsAsset(release.assets)?.downloadUrl
+                    if (!sumsUrl.isNullOrBlank()) {
+                        try {
+                            val sumsContent = downloadString(sumsUrl)
+                            val sumsMap = VoxOtaSecurityVerifier.parseSha256Sums(sumsContent)
+                            expectedSha256 = sumsMap[asset.name]
+                        } catch (sumErr: Throwable) {
+                            Log.w(TAG, "SHA256SUMS check skipped due to error: ${sumErr.message}")
+                        }
                     }
                 }
+
+                val expectedCertSha256 = asset.certificateSha256?.takeIf { it.isNotBlank() }
 
                 // Строгая предварительная валидация скачанного APK перед переименованием
                 val primaryAbi = try { DeviceHelpers.getPrimaryAbi() } catch (e: Exception) { null }
@@ -538,7 +542,8 @@ class VoxOtaUpdateManager(private val context: Context) {
                     apkFile = tmpFile,
                     expectedSha256 = expectedSha256,
                     expectedContentLength = if (asset.sizeBytes > 0) asset.sizeBytes else null,
-                    primaryAbi = primaryAbi
+                    primaryAbi = primaryAbi,
+                    expectedCertificateSha256 = expectedCertSha256
                 )
 
                 // Атомарное перемещение временного файла в update.apk
@@ -641,43 +646,119 @@ class VoxOtaUpdateManager(private val context: Context) {
 
         // Сначала пробуем конфигурационные URL манифестов
         if (!manifestUrls.isNullOrEmpty()) {
-            val candidateReleases = mutableListOf<VoxReleaseInfo>()
-            for (url in manifestUrls) {
-                val safeUrl = sanitizeUrl(url)
-                VoxSafeLogger.info(
-                    VoxLogCategory.OTA,
-                    VoxLogCode.OTA_ENDPOINT_REQUEST,
-                    "Запрос манифеста обновления",
-                    mapOf("endpoint" to safeUrl, "stage" to VoxOtaStage.HTTP.name)
-                )
-                try {
-                    val content = downloadString(url)
-                    val parsed = VoxOtaReleaseParser.parseRelease(content, channel, currentVersion, installedVersionCode)
-                    candidateReleases.add(parsed)
-                } catch (e: Exception) {
-                    val is404 = (e as? VoxOtaException)?.httpStatus == 404 || (e as? VoxOtaException)?.code == VoxOtaErrorCode.RELEASE_NOT_FOUND || (e as? VoxOtaException)?.code == VoxOtaErrorCode.MANIFEST_MISSING
-                    if (is404) {
-                        VoxSafeLogger.warn(
-                            VoxLogCategory.OTA,
-                            VoxLogCode.OTA_MANIFEST_MISSING,
-                            "Манифест обновления не найден на сервере (404)",
-                            mapOf("endpoint" to safeUrl, "httpStatus" to "404")
-                        )
+            val isTypedUrl: (String) -> Boolean = { u ->
+                u.endsWith("stable.json") || u.endsWith("beta.json") || u.endsWith("qa.json")
+            }
+            val typedUrls = manifestUrls.filter(isTypedUrl)
+            val legacyUrls = manifestUrls.filter { !isTypedUrl(it) }
+
+            // 1. Приоритетный путь: Типизированные манифесты v12 (stable.json, beta.json)
+            if (typedUrls.isNotEmpty()) {
+                val candidateReleases = mutableListOf<VoxReleaseInfo>()
+                var hadValidTypedResponse = false
+
+                for (url in typedUrls) {
+                    val safeUrl = sanitizeUrl(url)
+                    VoxSafeLogger.info(
+                        VoxLogCategory.OTA,
+                        VoxLogCode.OTA_ENDPOINT_REQUEST,
+                        "Запрос типизированного манифеста канала",
+                        mapOf("endpoint" to safeUrl, "channel" to channel.id, "stage" to VoxOtaStage.HTTP.name)
+                    )
+                    try {
+                        val content = downloadString(url)
+                        val parsed = VoxOtaReleaseParser.parseRelease(content, channel, currentVersion, installedVersionCode)
+                        candidateReleases.add(parsed)
+                        hadValidTypedResponse = true
+                    } catch (e: Exception) {
+                        if (e is VoxOtaException) {
+                            if (e.code == VoxOtaErrorCode.VERSION_NOT_NEWER) {
+                                // Манифест валиден, но версия не новее установленной
+                                hadValidTypedResponse = true
+                            } else if (e.code == VoxOtaErrorCode.RELEASE_NOT_FOUND && e.message?.contains("revoked", ignoreCase = true) == true) {
+                                // Релиз явно отозван на сервере -> fail-closed, без отката на устаревшие каналы
+                                VoxSafeLogger.warn(
+                                    VoxLogCategory.OTA,
+                                    VoxLogCode.OTA_NO_UPDATE,
+                                    "Релиз отозван на сервере: отмена дальнейшего поиска",
+                                    mapOf("endpoint" to safeUrl)
+                                )
+                                throw VoxOtaException(
+                                    VoxOtaErrorCode.NO_UPDATE,
+                                    "Релиз в канале ${channel.id} отозван на сервере",
+                                    VoxOtaStage.PARSE
+                                )
+                            }
+                        }
+                        val is404 = (e as? VoxOtaException)?.httpStatus == 404 ||
+                                (e as? VoxOtaException)?.code == VoxOtaErrorCode.RELEASE_NOT_FOUND ||
+                                (e as? VoxOtaException)?.code == VoxOtaErrorCode.MANIFEST_MISSING
+                        if (is404) {
+                            VoxSafeLogger.warn(
+                                VoxLogCategory.OTA,
+                                VoxLogCode.OTA_MANIFEST_MISSING,
+                                "Типизированный манифест не найден на сервере (404)",
+                                mapOf("endpoint" to safeUrl, "httpStatus" to "404")
+                            )
+                        }
+                        Log.w(TAG, "Failed to fetch/parse typed manifest from $url: ${e.message}")
                     }
-                    Log.w(TAG, "Failed to fetch/parse manifest from $url: ${e.message}")
+                }
+
+                if (candidateReleases.isNotEmpty()) {
+                    val best = VoxOtaReleaseParser.selectBestRelease(candidateReleases, currentVersion, channel, installedVersionCode)
+                    if (best != null) {
+                        return best
+                    }
+                    throw VoxOtaException(
+                        VoxOtaErrorCode.NO_UPDATE,
+                        "No newer compatible release found in typed manifests for $currentVersion",
+                        VoxOtaStage.COMPARE
+                    )
+                }
+
+                if (hadValidTypedResponse) {
+                    // Сервер вернул валидный типизированный манифест, но обновлений нет (код <= установленному)
+                    throw VoxOtaException(
+                        VoxOtaErrorCode.NO_UPDATE,
+                        "Installed version is up to date according to typed channel manifest",
+                        VoxOtaStage.COMPARE
+                    )
                 }
             }
 
-            if (candidateReleases.isNotEmpty()) {
-                val best = VoxOtaReleaseParser.selectBestRelease(candidateReleases, currentVersion, channel, installedVersionCode)
-                if (best != null) {
-                    return best
+            // 2. Резервный путь обратной совместимости: Legacy манифест (smarttube_vox.json)
+            // Опрашивается ТОЛЬКО если типизированные манифесты v12 отсутствуют (404)
+            if (legacyUrls.isNotEmpty()) {
+                val legacyCandidates = mutableListOf<VoxReleaseInfo>()
+                for (url in legacyUrls) {
+                    val safeUrl = sanitizeUrl(url)
+                    VoxSafeLogger.info(
+                        VoxLogCategory.OTA,
+                        VoxLogCode.OTA_ENDPOINT_REQUEST,
+                        "Запрос legacy манифеста обновления (fallback)",
+                        mapOf("endpoint" to safeUrl, "stage" to VoxOtaStage.HTTP.name)
+                    )
+                    try {
+                        val content = downloadString(url)
+                        val parsed = VoxOtaReleaseParser.parseRelease(content, channel, currentVersion, installedVersionCode)
+                        legacyCandidates.add(parsed)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to fetch/parse legacy manifest from $url: ${e.message}")
+                    }
                 }
-                throw VoxOtaException(
-                    VoxOtaErrorCode.NO_UPDATE,
-                    "No newer compatible release found in candidate manifests for $currentVersion",
-                    VoxOtaStage.COMPARE
-                )
+
+                if (legacyCandidates.isNotEmpty()) {
+                    val best = VoxOtaReleaseParser.selectBestRelease(legacyCandidates, currentVersion, channel, installedVersionCode)
+                    if (best != null) {
+                        return best
+                    }
+                    throw VoxOtaException(
+                        VoxOtaErrorCode.NO_UPDATE,
+                        "No newer compatible release found in legacy manifest for $currentVersion",
+                        VoxOtaStage.COMPARE
+                    )
+                }
             }
         }
 

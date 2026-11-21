@@ -199,5 +199,60 @@ class TestVoxReleaseValidator(unittest.TestCase):
             self.assertEqual(res["status"], "BLOCKED")
             self.assertIn("apksigner not found", res["error"])
 
+    def test_corrupt_zip_apk_fails(self):
+        corrupt_apk = os.path.join(self.temp_dir, "corrupt.apk")
+        with open(corrupt_apk, "wb") as f:
+            # write at least 12MB so it passes 10MB size check but fails ZIP check
+            f.write(b"NOT_A_VALID_ZIP_ARCHIVE_DATA" * (500 * 1024))
+        res = validate_apk_file(corrupt_apk, EXPECTED_SIGNER)
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("ZIP integrity failure", res["error"])
+
+    def test_size_mismatch_fails(self):
+        m = dict(self.valid_stable_manifest)
+        m["assets"][0]["sizeBytes"] = 12345
+        p = self.write_json("size_mismatch.json", m)
+        fake_apk_info = {
+            "status": "PASS",
+            "details": {
+                "sha256": self.apk_sha256,
+                "size_bytes": self.apk_size
+            }
+        }
+        res = validate_manifest(p, "stable", fake_apk_info)
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("size mismatch", res["error"].lower())
+
+    def test_signer_mismatch_fails(self):
+        if not os.path.exists(CANDIDATE_APK):
+            self.skipTest(f"Candidate APK not found at {CANDIDATE_APK}")
+        res = validate_apk_file(CANDIDATE_APK, expected_signer="11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("Certificate SHA-256 mismatch", res["error"])
+
+    def test_untrusted_redirect_host_fails(self):
+        bad_host = dict(self.valid_stable_manifest)
+        bad_host["assets"][0]["downloadUrl"] = "https://phishing-domain.evil/app.apk"
+        p = self.write_json("bad_host.json", bad_host)
+        res = validate_manifest(p, "stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("disallowed downloadurl host", res["error"].lower())
+
+    def test_empty_assets_fails(self):
+        empty_assets = dict(self.valid_stable_manifest)
+        empty_assets["assets"] = []
+        p = self.write_json("empty_assets.json", empty_assets)
+        res = validate_manifest(p, "stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("manifest contains no assets", res["error"].lower())
+
+    def test_malformed_json_syntax_fails(self):
+        bad_json_path = os.path.join(self.temp_dir, "bad_syntax.json")
+        with open(bad_json_path, "w") as f:
+            f.write("{ broken json syntax ...")
+        res = validate_manifest(bad_json_path, "stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("invalid json", res["error"].lower())
+
 if __name__ == "__main__":
     unittest.main()
