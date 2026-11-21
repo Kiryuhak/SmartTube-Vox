@@ -100,7 +100,7 @@ object VoxOtaReleaseParser {
 
             // Вариант 2: Custom SmartTube VOX manifest (smarttube_vox.json)
             if (root.has("version") && (root.has("assets") || root.has("downloadUrl"))) {
-                return parseVoxManifest(root)
+                return parseVoxManifest(root, channel, currentVersion, installedVersionCode)
             }
 
             // Вариант 3: Classic SmartTube manifest (версии как ключи верхнего уровня)
@@ -193,9 +193,14 @@ object VoxOtaReleaseParser {
                     return@filter false
                 }
 
-                // Правило стабильного канала: стабильный канал принимает только проверенные стабильные релизы
-                if (channel == VoxUpdateChannel.STABLE && (release.isPrerelease || parsed.isPreRelease)) {
-                    return@filter false
+                // Правило стабильного канала: стабильный канал принимает только проверенные релизы по правилам канала
+                if (channel == VoxUpdateChannel.STABLE) {
+                    if (release.isPrerelease || parsed.stage != VoxReleaseStage.STABLE) {
+                        return@filter false
+                    }
+                    if (currentVersion == null && parsed.isPreRelease) {
+                        return@filter false
+                    }
                 }
             }
 
@@ -286,13 +291,30 @@ object VoxOtaReleaseParser {
         )
     }
 
-    private fun parseVoxManifest(obj: JSONObject): VoxReleaseInfo {
+    private fun parseVoxManifest(
+        obj: JSONObject,
+        channel: VoxUpdateChannel = VoxUpdateChannel.STABLE,
+        currentVersion: String? = null,
+        installedVersionCode: Long = 0L
+    ): VoxReleaseInfo {
         val versionName = obj.getString("version")
         val tagName = "v$versionName"
         val changelog = mutableListOf<String>()
 
-        val isPrerelease = obj.optBoolean("prerelease", false) ||
-                (VoxVersionComparator.parseVersion(versionName)?.isPreRelease ?: false)
+        val parsedVersion = VoxVersionComparator.parseVersion(versionName)
+        val isPrerelease = if (obj.has("prerelease")) {
+            obj.getBoolean("prerelease")
+        } else {
+            (parsedVersion != null && parsedVersion.stage != VoxReleaseStage.STABLE)
+        }
+
+        if (channel == VoxUpdateChannel.STABLE && isPrerelease) {
+            throw VoxOtaException(
+                VoxOtaErrorCode.CHANNEL_MISMATCH,
+                "Release $versionName is pre-release but requested stable channel",
+                VoxOtaStage.PARSE
+            )
+        }
 
         val versionCode = if (obj.has("versionCode")) {
             obj.optLong("versionCode", 0L).takeIf { it > 0L }
@@ -381,8 +403,10 @@ object VoxOtaReleaseParser {
             )
         }
 
-        // Проверка соответствия пакета приложения: обязательно валидный и не пустой
-        if (pkgName.isEmpty() || (pkgName != "io.github.kiryuhak.smarttubevot.stable" && pkgName != "io.github.kiryuhak.smarttubevot.beta")) {
+        // Проверка соответствия пакета приложения: обязательно валидный и строго единственный идентификатор для обновлений VOX
+        val isAllowedPackage = pkgName == "io.github.kiryuhak.smarttubevot.stable" ||
+                (channel == VoxUpdateChannel.QA && pkgName == "io.github.kiryuhak.smarttubevot.otaqa")
+        if (pkgName.isEmpty() || !isAllowedPackage) {
             throw VoxOtaException(
                 VoxOtaErrorCode.PACKAGE_MISMATCH,
                 "Manifest package '$pkgName' does not match allowed SmartTube packages",
@@ -549,7 +573,11 @@ object VoxOtaReleaseParser {
 
             val versionCode = versionObj.optLong("versionCode", 0L).takeIf { it > 0L }
             val parsed = VoxVersionComparator.parseVersion(key)
-            val isPrerelease = versionObj.optBoolean("prerelease", false) || (parsed?.isPreRelease ?: false)
+            val isPrerelease = if (versionObj.has("prerelease")) {
+                versionObj.getBoolean("prerelease")
+            } else {
+                (parsed != null && parsed.stage != VoxReleaseStage.STABLE)
+            }
 
             releases.add(
                 VoxReleaseInfo(
@@ -573,15 +601,40 @@ object VoxOtaReleaseParser {
         }
 
         val isBetaChannel = channel == VoxUpdateChannel.BETA
-        // Если currentVersion не задан, возвращаем максимальный по каналу
-        val fallback = releases.filter { !isBetaChannel && !it.isPrerelease || isBetaChannel }
-            .maxWithOrNull(Comparator { r1, r2 ->
-                val p1 = VoxVersionComparator.parseVersion(r1.versionName)
-                val p2 = VoxVersionComparator.parseVersion(r2.versionName)
-                if (p1 != null && p2 != null) p1.compareTo(p2) else r1.versionName.compareTo(r2.versionName)
-            })
+        // Если best не найден, отбираем релизы, разрешенные для канала:
+        // Для STABLE: ТОЛЬКО релизы с !it.isPrerelease и parsed.stage == STABLE.
+        val eligibleReleases = releases.filter { release ->
+            val p = VoxVersionComparator.parseVersion(release.versionName)
+            if (channel == VoxUpdateChannel.QA) {
+                p?.isQa == true || release.tagName.contains("qa", ignoreCase = true)
+            } else if (channel == VoxUpdateChannel.STABLE) {
+                !release.isPrerelease && (p == null || p.stage == VoxReleaseStage.STABLE)
+            } else {
+                p?.isQa != true && !release.tagName.contains("qa", ignoreCase = true)
+            }
+        }
 
-        return fallback ?: releases.first()
+        val fallback = eligibleReleases.maxWithOrNull(Comparator { r1, r2 ->
+            val p1 = VoxVersionComparator.parseVersion(r1.versionName)
+            val p2 = VoxVersionComparator.parseVersion(r2.versionName)
+            if (p1 != null && p2 != null) p1.compareTo(p2) else r1.versionName.compareTo(r2.versionName)
+        })
+
+        if (fallback != null) {
+            return fallback
+        }
+
+        if (isBetaChannel && releases.isNotEmpty()) {
+            return releases.first()
+        }
+
+        // Если для стабильного канала нет ни одного стабильного релиза: СТРОГО FAIL-CLOSED!
+        // НИ ПРИ КАКИХ ОБСТОЯТЕЛЬСТВАХ НЕ ВОЗВРАЩАТЬ BETA!
+        throw VoxOtaException(
+            VoxOtaErrorCode.CHANNEL_MISMATCH,
+            "No release available for channel ${channel.id} in legacy manifest",
+            VoxOtaStage.PARSE
+        )
     }
 
     private fun parseChangelogText(text: String): List<String> {

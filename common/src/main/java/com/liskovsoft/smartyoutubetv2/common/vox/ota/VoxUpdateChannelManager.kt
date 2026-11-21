@@ -12,7 +12,7 @@ import android.content.SharedPreferences
  * 3. При переходе с Test на Stable согласие на диагностику тестовых версий СБРАСЫВАЕТСЯ.
  * 4. Согласие на редкую диагностику стабильных версий запрашивается отдельно.
  */
-class VoxUpdateChannelManager private constructor(private val context: Context) {
+class VoxUpdateChannelManager internal constructor(private val context: Context) {
 
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -33,6 +33,13 @@ class VoxUpdateChannelManager private constructor(private val context: Context) 
         fun instance(context: Context): VoxUpdateChannelManager {
             return sInstance ?: synchronized(this) {
                 sInstance ?: VoxUpdateChannelManager(context.applicationContext).also { sInstance = it }
+            }
+        }
+
+        @JvmStatic
+        fun resetForTesting() {
+            synchronized(this) {
+                sInstance = null
             }
         }
 

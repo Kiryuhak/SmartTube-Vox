@@ -731,6 +731,7 @@ class VoxOtaUpdateManager(private val context: Context) {
             // Опрашивается ТОЛЬКО если типизированные манифесты v12 отсутствуют (404)
             if (legacyUrls.isNotEmpty()) {
                 val legacyCandidates = mutableListOf<VoxReleaseInfo>()
+                var lastLegacyException: Exception? = null
                 for (url in legacyUrls) {
                     val safeUrl = sanitizeUrl(url)
                     VoxSafeLogger.info(
@@ -744,6 +745,7 @@ class VoxOtaUpdateManager(private val context: Context) {
                         val parsed = VoxOtaReleaseParser.parseRelease(content, channel, currentVersion, installedVersionCode)
                         legacyCandidates.add(parsed)
                     } catch (e: Exception) {
+                        lastLegacyException = e
                         Log.w(TAG, "Failed to fetch/parse legacy manifest from $url: ${e.message}")
                     }
                 }
@@ -758,6 +760,17 @@ class VoxOtaUpdateManager(private val context: Context) {
                         "No newer compatible release found in legacy manifest for $currentVersion",
                         VoxOtaStage.COMPARE
                     )
+                }
+
+                // Если все переданные URL потерпели сетевую ошибку (не 404), пробрасываем сетевую ошибку fail-closed
+                if (lastLegacyException != null) {
+                    val is404 = (lastLegacyException as? VoxOtaException)?.httpStatus == 404 ||
+                            (lastLegacyException as? VoxOtaException)?.code == VoxOtaErrorCode.RELEASE_NOT_FOUND ||
+                            (lastLegacyException as? VoxOtaException)?.code == VoxOtaErrorCode.MANIFEST_MISSING
+                    if (!is404) {
+                        if (lastLegacyException is VoxOtaException) throw lastLegacyException
+                        throw classifyException(lastLegacyException, "Failed to reach legacy update servers: ${lastLegacyException.message}", VoxOtaStage.CONNECT)
+                    }
                 }
             }
         }

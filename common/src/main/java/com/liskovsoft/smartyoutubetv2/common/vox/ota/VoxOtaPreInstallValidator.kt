@@ -28,11 +28,13 @@ object VoxOtaPreInstallValidator {
 
     const val MIN_SANE_APK_SIZE: Long = 5L * 1024 * 1024 // 5 MB
 
+    const val PINNED_VOX_CERTIFICATE_SHA256 = "e07a27097e3ed7b74b3aceb457348e84474930a050e4f2e21d4a6465bd383a2d"
+    const val EXPECTED_PACKAGE_NAME = "io.github.kiryuhak.smarttubevot.stable"
+
     val ALLOWED_PACKAGE_NAMES = setOf(
         "com.liskovsoft.smarttubetv.beta",
         "com.liskovsoft.smarttubetv",
         "io.github.kiryuhak.smarttubevot.stable",
-        "io.github.kiryuhak.smarttubevot.beta",
         "io.github.kiryuhak.smarttubevot.otaqa"
     )
 
@@ -237,9 +239,22 @@ object VoxOtaPreInstallValidator {
 
         // 8b. Проверка соответствия ожидаемому отпечатку сертификата (если передан из манифеста)
         if (!expectedCertificateSha256.isNullOrBlank()) {
+            val targetCert = expectedCertificateSha256.trim().lowercase()
+            val installedSigs = VoxOtaSecurityVerifier.getInstalledAppSignaturesSha256(context)
+            val isTrustedManifestCert = targetCert == PINNED_VOX_CERTIFICATE_SHA256.lowercase() ||
+                    installedSigs.any { it.equals(targetCert, ignoreCase = true) }
+
+            if (!isTrustedManifestCert) {
+                return fail(
+                    VoxOtaErrorCode.SIGNATURE_MISMATCH,
+                    "Сертификат из манифеста ($expectedCertificateSha256) не входит в число доверенных (pinned root of trust)",
+                    mapOf("manifestSigner" to expectedCertificateSha256, "pinnedSigner" to PINNED_VOX_CERTIFICATE_SHA256)
+                )
+            }
+
             val apkSigs = VoxOtaSecurityVerifier.getApkSignaturesSha256(context, apkFile)
             if (apkSigs.isNotEmpty()) {
-                val matches = apkSigs.any { it.equals(expectedCertificateSha256, ignoreCase = true) }
+                val matches = apkSigs.any { it.equals(targetCert, ignoreCase = true) }
                 if (!matches) {
                     return fail(
                         VoxOtaErrorCode.SIGNATURE_MISMATCH,

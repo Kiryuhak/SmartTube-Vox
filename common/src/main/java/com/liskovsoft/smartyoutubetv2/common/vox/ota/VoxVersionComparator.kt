@@ -208,8 +208,8 @@ object VoxVersionComparator {
             VoxUpdateChannel.STABLE -> {
                 // Стабильный клиент никогда не видит QA обновления
                 if (target.isQa) return false
-                // Стабильный клиент принимает ТОЛЬКО стабильные релизы (никаких pre-release/beta)
-                if (target.isPreRelease) return false
+                // Стабильный клиент на стабильной версии никогда не видит pre-release сборки
+                if (!curr.isPreRelease && target.isPreRelease) return false
             }
             VoxUpdateChannel.BETA -> {
                 // Бета клиент никогда не видит QA обновления
