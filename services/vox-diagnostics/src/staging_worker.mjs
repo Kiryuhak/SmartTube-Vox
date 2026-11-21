@@ -19,8 +19,27 @@ import { sanitizePii, DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } fr
 import { MCP_TOOLS_DEFINITIONS } from './mcp_server.mjs';
 import { StagingOAuthDurableObject } from './oauth_durable_object.mjs';
 import { verifyAccessJwt, AccessJwtValidationError } from './access_jwt_validator.mjs';
+import {
+  listDiagnostics as adapterListDiagnostics,
+  getDiagnosticById as adapterGetDiagnosticById,
+  listIssues as adapterListIssues,
+  getIssueById as adapterGetIssueById,
+  getAllDiagnostics,
+  CANONICAL_ISSUES_REGISTRY,
+  deepSanitizePiiWithInjectionDefense
+} from './qa_evidence_adapter.mjs';
 
-export { StagingOAuthDurableObject, verifyAccessJwt, AccessJwtValidationError };
+export {
+  StagingOAuthDurableObject,
+  verifyAccessJwt,
+  AccessJwtValidationError,
+  adapterListDiagnostics,
+  adapterGetDiagnosticById,
+  adapterListIssues,
+  adapterGetIssueById,
+  getAllDiagnostics,
+  CANONICAL_ISSUES_REGISTRY
+};
 
 /**
  * Resolves Durable Object coordinator stub from environment bindings or custom instance.
@@ -860,70 +879,63 @@ export function createStagingWorker(defaultEnv = {}) {
         }
 
         if (toolName === "vox_list_diagnostics") {
-          let items = STAGING_SYNTHETIC_DIAGNOSTICS;
-          if (toolArgs.channel && toolArgs.channel !== "all") {
-            items = items.filter(d => d.releaseChannel === toolArgs.channel);
-          }
-          const sanitized = sanitizePii(items);
+          const res = adapterListDiagnostics(toolArgs);
           return buildJsonResponse({
             jsonrpc: "2.0",
             id: rpcId,
             result: {
               content: [{
                 type: "text",
-                text: JSON.stringify({ diagnostics: sanitized, total: sanitized.length, offset: 0, limit: 20 })
+                text: JSON.stringify(res)
               }]
             }
           }, 200, { "MCP-Protocol-Version": rawProtocol });
         }
 
         if (toolName === "vox_get_diagnostic") {
-          const report = STAGING_SYNTHETIC_DIAGNOSTICS.find(d => d.reportId === toolArgs.report_id);
+          const reportId = toolArgs.report_id || toolArgs.id;
+          const report = adapterGetDiagnosticById(reportId);
           if (!report) {
             return buildJsonResponse({
               jsonrpc: "2.0",
               id: rpcId,
-              error: { code: -32004, message: `Diagnostic report not found: ${toolArgs.report_id}` }
+              error: { code: -32004, message: `Diagnostic report not found: ${reportId}` }
             }, 404, { "MCP-Protocol-Version": rawProtocol });
           }
-          const sanitized = sanitizePii(report);
           return buildJsonResponse({
             jsonrpc: "2.0",
             id: rpcId,
             result: {
               content: [{
                 type: "text",
-                text: JSON.stringify({ report: sanitized })
+                text: JSON.stringify({ status: "OK", report })
               }]
             }
           }, 200, { "MCP-Protocol-Version": rawProtocol });
         }
 
         if (toolName === "vox_list_issues") {
-          let items = STAGING_SYNTHETIC_ISSUES;
-          if (toolArgs.status && toolArgs.status !== "all") {
-            items = items.filter(i => i.status === toolArgs.status);
-          }
-          const sanitized = sanitizePii(items);
+          const res = adapterListIssues(toolArgs);
           return buildJsonResponse({
             jsonrpc: "2.0",
             id: rpcId,
             result: {
               content: [{
                 type: "text",
-                text: JSON.stringify({ issues: sanitized, total: sanitized.length, cursor: null })
+                text: JSON.stringify(res)
               }]
             }
           }, 200, { "MCP-Protocol-Version": rawProtocol });
         }
 
         if (toolName === "vox_get_issue") {
-          const issue = STAGING_SYNTHETIC_ISSUES.find(i => i.issueId === toolArgs.issue_id);
+          const issueId = toolArgs.issue_id !== undefined ? toolArgs.issue_id : toolArgs.id;
+          const issue = adapterGetIssueById(issueId);
           if (!issue) {
             return buildJsonResponse({
               jsonrpc: "2.0",
               id: rpcId,
-              error: { code: -32004, message: `Issue not found: #${toolArgs.issue_id}` }
+              error: { code: -32004, message: `Issue not found: #${issueId}` }
             }, 404, { "MCP-Protocol-Version": rawProtocol });
           }
           return buildJsonResponse({
@@ -932,7 +944,7 @@ export function createStagingWorker(defaultEnv = {}) {
             result: {
               content: [{
                 type: "text",
-                text: JSON.stringify({ issue })
+                text: JSON.stringify({ status: "OK", issue })
               }]
             }
           }, 200, { "MCP-Protocol-Version": rawProtocol });

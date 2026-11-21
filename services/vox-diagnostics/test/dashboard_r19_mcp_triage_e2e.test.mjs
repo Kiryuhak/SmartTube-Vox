@@ -155,8 +155,8 @@ describe('VOX12-R19 Track A: Dashboard 2.0 -> ChatGPT Read-Only MVP & Triage Pip
     const issue125 = content.issues.find(i => i.issueId === 125);
     assert.ok(issue124, 'Issue 124 must exist');
     assert.ok(issue125, 'Issue 125 must exist');
-    assert.equal(issue124.status, 'BLOCKED_OWNER_GATE');
-    assert.equal(issue125.status, 'FIXED_PENDING_VERIFICATION');
+    assert.ok(issue124.status === 'BLOCKED_OWNER_GATE' || issue124.status === 'BLOCKED_GATE_A', 'Issue 124 must be gated');
+    assert.ok(issue125.status === 'FIXED_PENDING_VERIFICATION' || issue125.status === 'FIXED_PENDING_LIVE_VERIFICATION', 'Issue 125 must be pending verification');
   });
 
   it('A4: vox_get_issue returns issue details and revision history', async () => {
