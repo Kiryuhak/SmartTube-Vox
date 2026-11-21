@@ -49,11 +49,12 @@ describe('VOX12-R14 Track A: Cloudflare Staging Architecture & Isolation', () =>
     assert.equal(config.vars.ALLOW_PRODUCTION_MUTATION, 'false', 'ALLOW_PRODUCTION_MUTATION must be false');
     assert.equal(config.vars.OWNER_GATE_B_STATUS, 'PREPARED_NOT_DEPLOYED', 'Gate B status must be PREPARED_NOT_DEPLOYED');
 
-    // Verify production D1 database ID is strictly absent
+    // Verify production D1 database ID is strictly absent and d1_databases has no prod binding
     const PROD_D1_ID = '3ba3cc6f-92a8-475d-8114-ffe495dd56ac';
-    const hasProdD1 = config.d1_databases.some(db => db.database_id === PROD_D1_ID);
+    const d1Databases = config.d1_databases || [];
+    const hasProdD1 = d1Databases.some(db => db.database_id === PROD_D1_ID);
     assert.equal(hasProdD1, false, 'Production D1 database ID MUST NOT be present in staging config');
-    assert.ok(config.d1_databases[0].database_id.includes('STAGING-ISOLATED'), 'Staging D1 must use isolated synthetic ID');
+    assert.equal(config.vars.NO_PROD_D1, 'true', 'Staging config must enforce NO_PROD_D1');
   });
 
   test('T02: Staging Worker health and metadata endpoints', async () => {

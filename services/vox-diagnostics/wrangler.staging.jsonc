@@ -12,15 +12,13 @@
     "READ_ONLY_MODE": "true",
     "OWNER_GATE_B_STATUS": "PREPARED_NOT_DEPLOYED",
     "WRITE_GATE_ENFORCED": "true",
-    "ALLOW_PRODUCTION_MUTATION": "false"
+    "ALLOW_PRODUCTION_MUTATION": "false",
+    "NO_PROD_D1": "true",
+    "NO_PROD_KV": "true",
+    "NO_PROD_R2": "true",
+    "NO_PROD_WORKER_ROUTES": "true",
+    "SYNTHETIC_ONLY": "true"
   },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "vox_diagnostics_staging_db",
-      "database_id": "00000000-0000-0000-0000-000000000000-STAGING-ISOLATED"
-    }
-  ],
   "observability": {
     "enabled": true
   }

@@ -112,16 +112,19 @@ export const STAGING_SYNTHETIC_ISSUES = [
   }
 ];
 
-// In-Memory Staging OAuth Store
+// In-Memory Staging OAuth Store & Cryptographic Nonce Store
+const STAGING_HMAC_SECRET = "vox-staging-ephemeral-hmac-key-2026";
 const stagingOAuthCodes = new Map();
 const stagingTokens = new Map([
   ["bearer-stag-readonly-token", {
     actor: "chatgpt-staging-client",
-    scopes: ["diagnostics.read", "issues.read", "issues.propose"],
+    scopes: ["diagnostics.read", "issues.read"],
     ownerApproved: false
   }]
 ]);
 const stagingRefreshTokens = new Map();
+const stagingRedeemedNonces = new Set();
+const stagingRevokedTokens = new Set();
 
 function buildJsonResponse(obj, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(obj, null, 2), {
@@ -189,6 +192,12 @@ export default {
         read_only: true,
         gate_b: "PREPARED_NOT_DEPLOYED",
         production_bindings: false,
+        no_prod_d1: true,
+        no_prod_kv: true,
+        no_prod_r2: true,
+        no_prod_worker_routes: true,
+        synthetic_only: true,
+        tools_published: ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"],
         diagnostics_count: STAGING_SYNTHETIC_DIAGNOSTICS.length,
         issues_count: STAGING_SYNTHETIC_ISSUES.length
       });
@@ -260,16 +269,22 @@ export default {
         return buildJsonResponse({ error: "invalid_request", error_description: "code_challenge_method must be S256" }, 400);
       }
 
-      const code = `authcode_stag_${crypto.randomBytes(16).toString('hex')}`;
-      stagingOAuthCodes.set(code, {
+      const nonce = crypto.randomBytes(8).toString('hex');
+      const codePayload = {
         clientId: client_id,
         redirectUri: redirect_uri,
         codeChallenge: code_challenge,
         codeChallengeMethod: code_challenge_method,
         scope: scope || "diagnostics.read issues.read",
         state: state || null,
-        expiresAt: Date.now() + 600000 // 10 min
-      });
+        expiresAt: Date.now() + 600000, // 10 min
+        nonce
+      };
+      const payloadB64 = Buffer.from(JSON.stringify(codePayload)).toString('base64url');
+      const sigB64 = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+      const code = `authcode_stag_${payloadB64}.${sigB64}`;
+
+      stagingOAuthCodes.set(code, codePayload);
 
       return buildJsonResponse({ code, state: state || null }, 200);
     }
@@ -289,9 +304,31 @@ export default {
           return buildJsonResponse({ error: "invalid_request", error_description: "Missing required parameters (code, code_verifier, client_id)" }, 400);
         }
 
-        const record = stagingOAuthCodes.get(code);
+        let record = stagingOAuthCodes.get(code);
+        if (!record && code.startsWith("authcode_stag_")) {
+          const parts = code.slice("authcode_stag_".length).split(".");
+          if (parts.length === 2) {
+            const [payloadB64, sigB64] = parts;
+            const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+            const sigBuf = Buffer.from(sigB64);
+            const expectedBuf = Buffer.from(expectedSig);
+            if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+              try {
+                const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+                if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRedeemedNonces.has(parsed.nonce)) {
+                  record = parsed;
+                }
+              } catch (_) {}
+            }
+          }
+        }
+
         if (!record || Date.now() > record.expiresAt) {
           return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code invalid or expired" }, 400);
+        }
+
+        if (record.nonce && stagingRedeemedNonces.has(record.nonce)) {
+          return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code has already been redeemed" }, 400);
         }
 
         if (record.clientId !== client_id) {
@@ -310,18 +347,21 @@ export default {
 
         // One-time code use
         stagingOAuthCodes.delete(code);
+        if (record.nonce) stagingRedeemedNonces.add(record.nonce);
 
-        const accessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
-        const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
-        const scopes = record.scope.split(/\s+/).filter(Boolean);
-
-        stagingTokens.set(accessToken, {
+        const tokenPayload = {
           actor: client_id,
-          scopes: scopes,
+          scopes: record.scope.split(/\s+/).filter(Boolean),
           ownerApproved: false,
-          expiresAt: Date.now() + 3600000
-        });
+          expiresAt: Date.now() + 3600000,
+          tokenNonce: crypto.randomBytes(8).toString('hex')
+        };
+        const tokenB64 = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
+        const tokenSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
+        const accessToken = `bearer-stag-${tokenB64}.${tokenSig}`;
+        const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
 
+        stagingTokens.set(accessToken, tokenPayload);
         stagingRefreshTokens.set(newRefreshToken, {
           clientId: client_id,
           scope: record.scope,
@@ -372,8 +412,18 @@ export default {
         params = Object.fromEntries(new URLSearchParams(bodyText).entries());
       }
       const token = params.token;
-      if (token && stagingTokens.has(token)) {
-        stagingTokens.get(token).revoked = true;
+      if (token) {
+        if (stagingTokens.has(token)) {
+          stagingTokens.get(token).revoked = true;
+        }
+        stagingRevokedTokens.add(token);
+        if (token.startsWith("bearer-stag-") && token.includes(".")) {
+          try {
+            const parts = token.slice("bearer-stag-".length).split(".");
+            const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+            if (parsed.tokenNonce) stagingRevokedTokens.add(parsed.tokenNonce);
+          } catch (_) {}
+        }
       }
       return buildJsonResponse({ status: "revoked" }, 200);
     }
@@ -394,8 +444,26 @@ export default {
         }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Missing Authorization Bearer token."` });
       }
 
-      const session = stagingTokens.get(token);
-      if (!session || session.revoked || token === "bearer-token-revoked") {
+      let session = stagingTokens.get(token);
+      if (!session && token.startsWith("bearer-stag-") && token.includes(".")) {
+        const parts = token.slice("bearer-stag-".length).split(".");
+        if (parts.length === 2) {
+          const [tokenB64, tokenSig] = parts;
+          const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
+          const sigBuf = Buffer.from(tokenSig);
+          const expectedBuf = Buffer.from(expectedSig);
+          if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+            try {
+              const parsed = JSON.parse(Buffer.from(tokenB64, 'base64url').toString('utf8'));
+              if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRevokedTokens.has(parsed.tokenNonce)) {
+                session = parsed;
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      if (!session || session.revoked || stagingRevokedTokens.has(token) || token === "bearer-token-revoked") {
         return buildJsonResponse({
           jsonrpc: "2.0",
           error: { code: -32001, message: "Unauthorized: Invalid or revoked bearer token." },
@@ -486,10 +554,11 @@ export default {
         }, 200, { "MCP-Protocol-Version": rawProtocol });
       }
 
-      // Method: tools/list (Read-Only tools ONLY)
+      // Method: tools/list (Read-Only tools ONLY: diagnostics and issues queries)
       if (rpcMethod === "tools/list") {
+        const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
         const readOnlyTools = MCP_TOOLS_DEFINITIONS
-          .filter(def => !["vox_update_issue_status", "vox_add_issue_comment"].includes(def.name))
+          .filter(def => allowedReadOnly.includes(def.name))
           .map(def => ({
             name: def.name,
             description: def.description,
