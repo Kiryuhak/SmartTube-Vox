@@ -1,23 +1,21 @@
 /**
- * VOX Diagnostics MCP Streamable HTTP Protocol Server
- * Implements standard Model Context Protocol (MCP) Streamable HTTP transport:
+ * VOX Diagnostics MCP Streamable HTTP & Legacy SSE Protocol Server
+ * Implements standard Model Context Protocol (MCP) wire transports:
  * Specifications supported:
- *   - 2026-07-28 (Modern Streamable HTTP)
- *   - 2025-03-26 (Initial Streamable HTTP)
- *   - 2024-11-05 (Backward-compatible HTTP+SSE fallback)
+ *   - 2026-07-28: Stateless Streamable HTTP transport (server/discover, Mcp-Method/Mcp-Name headers, _meta, sessionless)
+ *   - 2025-11-25: Modern stateful Streamable HTTP transport (initialize, Mcp-Session-Id)
+ *   - 2025-03-26: Initial stateful Streamable HTTP transport (initialize, Mcp-Session-Id)
+ *   - 2024-11-05: Legacy HTTP+SSE transport (/sse + /messages, deprecated on /mcp Streamable HTTP)
  *
  * Enforces:
- *   - Dynamic protocol version negotiation via MCP-Protocol-Version header and params
- *   - Session ID lifecycle via Mcp-Session-Id header
- *   - CORS preflight handling for OPTIONS /mcp
- *   - OAuth 2.1 Protected Resource Metadata (GET /.well-known/oauth-protected-resource)
- *   - Streamable HTTP SSE / health ping (GET /mcp)
- *   - JSON-RPC notifications (requests without id -> HTTP 204 No Content)
+ *   - RFC 9728 Protected Resource Metadata (GET /.well-known/oauth-protected-resource)
+ *   - WWW-Authenticate header with resource_metadata URI
+ *   - Dynamic protocol version negotiation & strict rejection of unknown versions
  *   - Bearer token authentication & OAuth 2.1 scope enforcement
  *   - Server-side fail-closed write gate (WRITE_GATE_BLOCKED)
  *   - CAS revision concurrency control (409 Conflict)
  *   - State machine transition rules (422 Unprocessable)
- *   - Deep recursive PII redaction across nested objects, query strings, logs, device IDs
+ *   - Deep recursive PII redaction (IPv4, IPv6, email, gaia/account IDs, secrets, tokens)
  *   - Body size limits, cross-tenant isolation, idempotency caching
  */
 
@@ -27,6 +25,7 @@ import { MCP_TOOLS_DEFINITIONS } from './mcp_server.mjs';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = [
   "2026-07-28",
+  "2025-11-25",
   "2025-03-26",
   "2024-11-05"
 ];
@@ -48,13 +47,20 @@ export function sanitizePii(data) {
     // 4. Google API keys & tokens (AIza..., ya29...)
     s = s.replace(/\bAIza[0-9A-Za-z-_]{35}\b/g, "[REDACTED_GOOGLE_API_KEY]");
     s = s.replace(/\bya29\.[0-9A-Za-z-_]+\b/g, "[REDACTED_OAUTH_TOKEN]");
-    // 5. MAC addresses
+    // 5. Email addresses
+    s = s.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]");
+    // 6. IPv6 addresses (full, shortened, mixed)
+    s = s.replace(/\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b/g, "[REDACTED_IPV6]");
+    s = s.replace(/\b(?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}\b/g, "[REDACTED_IPV6]");
+    // 7. MAC addresses
     s = s.replace(/\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b/g, "[REDACTED_MAC]");
-    // 6. Device Serial / IMEI
+    // 8. Device Serial / IMEI / Android ID
     s = s.replace(/((?:serial|imei|device_id|android_id)\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}(["']?)/gi, "$1[REDACTED_DEVICE_ID]$2");
-    // 7. Cookies
+    // 9. Gaia ID / User ID / Account ID
+    s = s.replace(/((?:gaia_id|user_id|account_id)\s*[:=]\s*["']?)[A-Za-z0-9_-]{8,}(["']?)/gi, "$1[REDACTED_ACCOUNT_ID]$2");
+    // 10. Cookies
     s = s.replace(/((?:cookie|set-cookie|sessionid)\s*[:=]\s*)[^\r\n;]+/gi, "$1[REDACTED_COOKIE]");
-    // 8. IPv4 private/public redaction (mask last two octets)
+    // 10. IPv4 redaction (mask last two octets)
     s = s.replace(/\b(\d{1,3}\.\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, "$1.x.x");
     return s;
   }
@@ -95,7 +101,7 @@ export const INITIAL_DIAGNOSTICS = [
     errorCode: "AUDIO_DESYNC_LIVE",
     triageStatus: "FIXED_PENDING_VERIFICATION",
     summary: "Live stream audio drift during initial sync buffer fill",
-    details: "Buffer recovered after 120ms. No stall observed. Trace log: auth=Bearer secret_abc123456789 from ip 192.168.1.55",
+    details: "Buffer recovered after 120ms. No stall observed. Trace log: auth=Bearer secret_abc123456789 from ip 192.168.1.55 email=dev@internal.net",
     authHeaderRedacted: "[REDACTED_AUTHORIZATION]",
     clientIpRedacted: "192.168.x.x"
   },
@@ -111,7 +117,7 @@ export const INITIAL_DIAGNOSTICS = [
     errorCode: "NONE",
     triageStatus: "RESOLVED",
     summary: "OTA check succeeded for channel beta",
-    details: "Checked URL https://github.com/vox/releases/download/v12/beta.json with token=tok_9988776655",
+    details: "Checked URL https://github.com/vox/releases/download/v12/beta.json with token=tok_9988776655 ipv6=2001:db8::1",
     authHeaderRedacted: "[REDACTED_AUTHORIZATION]",
     clientIpRedacted: "10.0.x.x"
   },
@@ -253,50 +259,35 @@ const TOKEN_REGISTRY = {
   }
 };
 
-function negotiateProtocolVersion(requestedVersion) {
-  if (!requestedVersion) return DEFAULT_PROTOCOL_VERSION;
-  if (SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)) {
-    return requestedVersion;
-  }
-  // Client requested unknown/unsupported version; return best supported
-  return DEFAULT_PROTOCOL_VERSION;
-}
-
 export function createMcpHttpServer(options = {}) {
   const diagnostics = JSON.parse(JSON.stringify(options.diagnostics || INITIAL_DIAGNOSTICS));
   const issues = JSON.parse(JSON.stringify(options.issues || INITIAL_ISSUES));
   const idempotencyCache = new Map();
+  const legacySseConnections = new Map(); // sessionId -> http.ServerResponse
   const maxBodySizeBytes = options.maxBodySizeBytes || 1024 * 1024; // 1 MB limit
 
   const server = http.createServer((req, res) => {
-    // Determine requested protocol version from header
-    const requestedHeaderVersion = req.headers["mcp-protocol-version"];
-    let negotiatedVersion = negotiateProtocolVersion(requestedHeaderVersion);
+    const urlObj = new URL(req.url, 'http://127.0.0.1');
+    const pathname = urlObj.pathname;
 
-    // Session ID management
-    const clientSessionId = req.headers["mcp-session-id"];
-    const sessionId = clientSessionId || `vox-mcp-session-${crypto.randomBytes(8).toString('hex')}`;
-
-    // Base sanitized security and MCP headers
+    // Base security headers
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Cache-Control", "no-store");
-    res.setHeader("MCP-Protocol-Version", negotiatedVersion);
-    res.setHeader("Mcp-Session-Id", sessionId);
 
     // Standard CORS Preflight handler
     if (req.method === "OPTIONS") {
       res.setHeader("Access-Control-Allow-Origin", "*");
       res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
-      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Idempotency-Key");
-      res.setHeader("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id");
+      res.setHeader("Access-Control-Allow-Headers", "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key");
+      res.setHeader("Access-Control-Expose-Headers", "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate");
       res.setHeader("Access-Control-Max-Age", "86400");
       res.writeHead(204);
       return res.end();
     }
 
-    // OAuth 2.1 Protected Resource Metadata (RFC 9704 / Cloudflare Workers OAuth)
-    if (req.method === "GET" && req.url === "/.well-known/oauth-protected-resource") {
+    // OAuth 2.1 / RFC 9728 Protected Resource Metadata (GET /.well-known/oauth-protected-resource)
+    if (req.method === "GET" && pathname === "/.well-known/oauth-protected-resource") {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.writeHead(200);
       return res.end(JSON.stringify({
@@ -314,17 +305,39 @@ export function createMcpHttpServer(options = {}) {
       }, null, 2));
     }
 
-    // Streamable HTTP GET /mcp (SSE stream or health status)
-    if (req.method === "GET" && req.url === "/mcp") {
+    // Legacy MCP 2024-11-05 SSE Transport: GET /sse
+    if (req.method === "GET" && pathname === "/sse") {
+      const sessionId = `legacy-sse-${crypto.randomBytes(8).toString('hex')}`;
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "Access-Control-Allow-Origin": "*",
+        "X-Content-Type-Options": "nosniff",
+        "MCP-Protocol-Version": "2024-11-05"
+      });
+
+      legacySseConnections.set(sessionId, res);
+      // Emit initial endpoint event per MCP 2024-11-05 SSE spec
+      res.write(`event: endpoint\ndata: /messages?sessionId=${sessionId}\n\n`);
+
+      req.on("close", () => {
+        legacySseConnections.delete(sessionId);
+      });
+      return;
+    }
+
+    // Streamable HTTP GET /mcp (SSE stream or health ping)
+    if (req.method === "GET" && pathname === "/mcp") {
       const acceptHeader = req.headers["accept"] || "";
       if (acceptHeader.includes("text/event-stream")) {
         res.writeHead(200, {
           "Content-Type": "text/event-stream",
           "Cache-Control": "no-cache",
-          "Connection": "keep-alive"
+          "Connection": "keep-alive",
+          "Access-Control-Allow-Origin": "*"
         });
         res.write(`event: endpoint\ndata: /mcp\n\n`);
-        // Stream initialized
         res.end();
         return;
       }
@@ -335,29 +348,31 @@ export function createMcpHttpServer(options = {}) {
         status: "ok",
         service: "vox-diagnostics-mcp-server",
         protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
-        activeVersion: negotiatedVersion,
-        sessionId,
+        activeVersion: DEFAULT_PROTOCOL_VERSION,
         documentation: "https://vox-platform.internal/docs/mcp"
       }, null, 2));
     }
 
-    // Only POST allowed for RPC handling on /mcp
+    // Dispatch POST handling for /mcp and /messages
+    const isMcpEndpoint = pathname === "/mcp";
+    const isMessagesEndpoint = pathname === "/messages";
+
+    if (!isMcpEndpoint && !isMessagesEndpoint) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.writeHead(404);
+      return res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        error: { code: -32601, message: `Not Found: unknown endpoint ${pathname}` },
+        id: null
+      }));
+    }
+
     if (req.method !== "POST") {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.writeHead(405);
       return res.end(JSON.stringify({
         jsonrpc: "2.0",
-        error: { code: -32601, message: "Method Not Allowed: MCP HTTP transport requires POST" },
-        id: null
-      }));
-    }
-
-    if (req.url !== "/mcp") {
-      res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.writeHead(404);
-      return res.end(JSON.stringify({
-        jsonrpc: "2.0",
-        error: { code: -32601, message: `Not Found: unknown endpoint ${req.url}` },
+        error: { code: -32601, message: `Method Not Allowed: MCP HTTP transport requires POST` },
         id: null
       }));
     }
@@ -410,6 +425,84 @@ export function createMcpHttpServer(options = {}) {
         }));
       }
 
+      // Check protocol version
+      const requestedHeaderVersion = req.headers["mcp-protocol-version"];
+      let negotiatedVersion = DEFAULT_PROTOCOL_VERSION;
+
+      if (isMessagesEndpoint) {
+        negotiatedVersion = "2024-11-05";
+      } else if (requestedHeaderVersion) {
+        if (!SUPPORTED_PROTOCOL_VERSIONS.includes(requestedHeaderVersion)) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            error: {
+              code: -32600,
+              message: `UNSUPPORTED_PROTOCOL_VERSION: Protocol version '${requestedHeaderVersion}' is not supported. Supported: [${SUPPORTED_PROTOCOL_VERSIONS.join(", ")}].`
+            },
+            id: null
+          }));
+        }
+        if (requestedHeaderVersion === "2024-11-05") {
+          res.writeHead(400);
+          return res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            error: {
+              code: -32600,
+              message: "UNSUPPORTED_PROTOCOL_TRANSPORT: Protocol 2024-11-05 requires legacy SSE transport at endpoint /sse. Streamable HTTP is unsupported for 2024-11-05."
+            },
+            id: null
+          }));
+        }
+        negotiatedVersion = requestedHeaderVersion;
+      }
+
+      res.setHeader("MCP-Protocol-Version", negotiatedVersion);
+
+      // Session ID handling:
+      // If client provides Mcp-Session-Id header, echo it.
+      // If client does not provide Mcp-Session-Id:
+      //   - 2026-07-28 stateless: no Mcp-Session-Id generated/required (unless explicit initialize handshake requested).
+      //   - 2025-11-25 / 2025-03-26 or initialize: stateful Streamable HTTP -> generate and return Mcp-Session-Id.
+      const isStateless2026 = negotiatedVersion === "2026-07-28" && payload.method !== "initialize";
+      const clientSessionId = req.headers["mcp-session-id"];
+      let sessionId = clientSessionId || null;
+      if (!isStateless2026 && !isMessagesEndpoint && !sessionId) {
+        sessionId = `vox-mcp-session-${crypto.randomBytes(8).toString('hex')}`;
+      }
+      if (sessionId) {
+        res.setHeader("Mcp-Session-Id", sessionId);
+      }
+
+      // 2026-07-28 Header Conformance Checks: Mcp-Method and Mcp-Name
+      if (isStateless2026) {
+        const headerMethod = req.headers["mcp-method"];
+        if (headerMethod && headerMethod !== payload.method) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            error: {
+              code: -32600,
+              message: `HEADER_MISMATCH: Mcp-Method header '${headerMethod}' does not match payload method '${payload.method}'.`
+            },
+            id: null
+          }));
+        }
+
+        const headerName = req.headers["mcp-name"];
+        if (payload.method === "tools/call" && headerName && headerName !== payload.params?.name) {
+          res.writeHead(400);
+          return res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            error: {
+              code: -32600,
+              message: `HEADER_MISMATCH: Mcp-Name header '${headerName}' does not match params.name '${payload.params?.name}'.`
+            },
+            id: null
+          }));
+        }
+      }
+
       const isNotification = payload.id === undefined;
       const rpcId = payload.id !== undefined ? payload.id : null;
       const method = payload.method;
@@ -421,10 +514,43 @@ export function createMcpHttpServer(options = {}) {
         return res.end();
       }
 
-      // Initialize method: handles protocol negotiation
+      // Stateless Discovery for 2026-07-28: server/discover
+      if (method === "server/discover") {
+        res.writeHead(200);
+        return res.end(JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpcId,
+          result: {
+            protocolVersion: "2026-07-28",
+            serverInfo: {
+              name: "vox-diagnostics-mcp-server",
+              version: "2.0.0"
+            },
+            capabilities: {
+              tools: {
+                listChanged: false
+              }
+            },
+            supportedMethods: ["server/discover", "tools/list", "tools/call"]
+          }
+        }));
+      }
+
+      // Initialize method: handles protocol negotiation for 2025-11-25 / 2025-03-26 and backward compat
       if (method === "initialize") {
         if (params.protocolVersion) {
-          negotiatedVersion = negotiateProtocolVersion(params.protocolVersion);
+          if (!SUPPORTED_PROTOCOL_VERSIONS.includes(params.protocolVersion)) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({
+              jsonrpc: "2.0",
+              error: {
+                code: -32600,
+                message: `UNSUPPORTED_PROTOCOL_VERSION: Protocol version '${params.protocolVersion}' is not supported.`
+              },
+              id: rpcId
+            }));
+          }
+          negotiatedVersion = params.protocolVersion;
           res.setHeader("MCP-Protocol-Version", negotiatedVersion);
         }
 
@@ -447,13 +573,15 @@ export function createMcpHttpServer(options = {}) {
         }));
       }
 
-      // Authentication check for all non-initialize methods
+      // Authentication check for all operational methods
       const authHeader = req.headers["authorization"] || "";
       const match = authHeader.match(/^Bearer\s+(.+)$/i);
       const token = match ? match[1] : null;
 
+      const RFC9728_WWW_AUTH = 'Bearer realm="vox-diagnostics", resource_metadata="https://vox-diagnostics.internal/.well-known/oauth-protected-resource"';
+
       if (!token) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="vox-diagnostics", error="invalid_token"');
+        res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Missing Authorization Bearer token."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
@@ -463,7 +591,7 @@ export function createMcpHttpServer(options = {}) {
       }
 
       if (token === "bearer-token-revoked") {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="vox-diagnostics", error="invalid_token", error_description="Token revoked"');
+        res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Bearer token has been revoked."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
@@ -474,7 +602,7 @@ export function createMcpHttpServer(options = {}) {
 
       const session = TOKEN_REGISTRY[token];
       if (!session) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="vox-diagnostics", error="invalid_token"');
+        res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Invalid or unrecognized bearer token."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
@@ -484,7 +612,7 @@ export function createMcpHttpServer(options = {}) {
       }
 
       if (session.expired) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="vox-diagnostics", error="invalid_token", error_description="Token expired"');
+        res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Bearer token has expired."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
@@ -498,7 +626,7 @@ export function createMcpHttpServer(options = {}) {
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
           id: rpcId,
-          error: { code: -32003, message: "Forbidden: Token audience does not match this resource." }
+          error: { code: -32003, message: "FORBIDDEN_AUDIENCE: Token audience does not match this resource." }
         }));
       }
 
@@ -509,12 +637,23 @@ export function createMcpHttpServer(options = {}) {
           description: def.description,
           inputSchema: def.parameters
         }));
-        res.writeHead(200);
-        return res.end(JSON.stringify({
+        const responseJson = JSON.stringify({
           jsonrpc: "2.0",
           id: rpcId,
           result: { tools }
-        }));
+        });
+
+        // If legacy SSE client, deliver over SSE if active
+        if (isMessagesEndpoint) {
+          const sid = urlObj.searchParams.get("sessionId");
+          const sseRes = sid ? legacySseConnections.get(sid) : null;
+          if (sseRes) {
+            sseRes.write(`event: message\ndata: ${responseJson}\n\n`);
+          }
+        }
+
+        res.writeHead(200);
+        return res.end(responseJson);
       }
 
       // Method: tools/call
@@ -552,6 +691,7 @@ export function createMcpHttpServer(options = {}) {
 
         // Tool execution dispatcher
         try {
+          let toolResult = null;
           switch (toolName) {
             case "vox_list_diagnostics": {
               let items = diagnostics;
@@ -564,26 +704,21 @@ export function createMcpHttpServer(options = {}) {
               const limit = Math.max(1, Math.min(100, args.limit || 20));
               const offset = Math.max(0, args.offset || 0);
               const paged = items.slice(offset, offset + limit);
-
               const sanitizedItems = sanitizePii(paged);
 
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify({
-                      total: items.length,
-                      offset,
-                      limit,
-                      items: sanitizedItems
-                    }, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({
+                    total: items.length,
+                    offset,
+                    limit,
+                    items: sanitizedItems
+                  }, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             case "vox_get_diagnostic": {
@@ -597,18 +732,14 @@ export function createMcpHttpServer(options = {}) {
                 }));
               }
               const sanitizedItem = sanitizePii(item);
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify({ item: sanitizedItem }, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({ item: sanitizedItem }, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             case "vox_list_issues": {
@@ -620,18 +751,14 @@ export function createMcpHttpServer(options = {}) {
                 items = items.filter(i => i.component === args.component);
               }
               const sanitizedItems = sanitizePii(items);
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify({ total: items.length, items: sanitizedItems }, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({ total: items.length, items: sanitizedItems }, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             case "vox_get_issue": {
@@ -654,18 +781,14 @@ export function createMcpHttpServer(options = {}) {
                 }));
               }
               const sanitizedItem = sanitizePii(item);
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify({ item: sanitizedItem }, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({ item: sanitizedItem }, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             case "vox_propose_status_change": {
@@ -702,18 +825,14 @@ export function createMcpHttpServer(options = {}) {
                 provided_reason: sanitizedReason
               };
 
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify(proposal, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify(proposal, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             case "vox_update_issue_status": {
@@ -792,7 +911,7 @@ export function createMcpHttpServer(options = {}) {
               };
               item.history.push(historyEntry);
 
-              const responseResult = {
+              toolResult = {
                 content: [{
                   type: "text",
                   text: JSON.stringify({
@@ -807,15 +926,9 @@ export function createMcpHttpServer(options = {}) {
               };
 
               if (idempotencyKey) {
-                idempotencyCache.set(idempotencyKey, responseResult);
+                idempotencyCache.set(idempotencyKey, toolResult);
               }
-
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: responseResult
-              }));
+              break;
             }
 
             case "vox_add_issue_comment": {
@@ -849,22 +962,18 @@ export function createMcpHttpServer(options = {}) {
               };
               item.comments.push(commentEntry);
 
-              res.writeHead(200);
-              return res.end(JSON.stringify({
-                jsonrpc: "2.0",
-                id: rpcId,
-                result: {
-                  content: [{
-                    type: "text",
-                    text: JSON.stringify({
-                      success: true,
-                      issue_id: item.id,
-                      comment: commentEntry
-                    }, null, 2)
-                  }],
-                  isError: false
-                }
-              }));
+              toolResult = {
+                content: [{
+                  type: "text",
+                  text: JSON.stringify({
+                    success: true,
+                    issue_id: item.id,
+                    comment: commentEntry
+                  }, null, 2)
+                }],
+                isError: false
+              };
+              break;
             }
 
             default: {
@@ -876,6 +985,24 @@ export function createMcpHttpServer(options = {}) {
               }));
             }
           }
+
+          const responseJson = JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpcId,
+            result: toolResult
+          });
+
+          if (isMessagesEndpoint) {
+            const sid = urlObj.searchParams.get("sessionId");
+            const sseRes = sid ? legacySseConnections.get(sid) : null;
+            if (sseRes) {
+              sseRes.write(`event: message\ndata: ${responseJson}\n\n`);
+            }
+          }
+
+          res.writeHead(200);
+          return res.end(responseJson);
+
         } catch (err) {
           res.writeHead(500);
           return res.end(JSON.stringify({

@@ -8,5 +8,8 @@
     "triage": "node scripts/run_auto_triage.mjs --apply",
     "triage:dry-run": "node scripts/run_auto_triage.mjs --dry-run",
     "test": "node scripts/build_admin_client.mjs && node --check src/admin_app.js && node --experimental-sqlite --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
   }
 }

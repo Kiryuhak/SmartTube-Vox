@@ -83,25 +83,24 @@ test('R12 Track 1: Dynamic Protocol Version Negotiation (2026-07-28, 2025-03-26,
   assert.equal(res2025.headers['mcp-protocol-version'], '2025-03-26');
   assert.equal(res2025.json.result.protocolVersion, '2025-03-26');
 
-  // 4. Backward-compatible fallback for 2024-11-05
+  // 4. Honest transport rejection for 2024-11-05 on /mcp (requires legacy /sse)
   const res2024 = await requestRaw(port, '/mcp', {
     method: 'POST',
     headers: { 'MCP-Protocol-Version': '2024-11-05' },
     body: { jsonrpc: '2.0', id: 4, method: 'initialize', params: { protocolVersion: '2024-11-05' } }
   });
-  assert.equal(res2024.statusCode, 200);
-  assert.equal(res2024.headers['mcp-protocol-version'], '2024-11-05');
-  assert.equal(res2024.json.result.protocolVersion, '2024-11-05');
+  assert.equal(res2024.statusCode, 400);
+  assert.ok(res2024.json.error.message.includes('requires legacy SSE transport at endpoint /sse'));
 
-  // 5. Unknown/future version -> fallback to best supported 2026-07-28
+  // 5. Unknown/future version -> rejected per M04 conformance
   const resUnknown = await requestRaw(port, '/mcp', {
     method: 'POST',
     headers: { 'MCP-Protocol-Version': '2030-01-01' },
     body: { jsonrpc: '2.0', id: 5, method: 'initialize', params: { protocolVersion: '2030-01-01' } }
   });
-  assert.equal(resUnknown.statusCode, 200);
-  assert.equal(resUnknown.headers['mcp-protocol-version'], '2026-07-28');
-  assert.equal(resUnknown.json.result.protocolVersion, '2026-07-28');
+  assert.equal(resUnknown.statusCode, 400);
+  assert.equal(resUnknown.json.error.code, -32600);
+  assert.ok(resUnknown.json.error.message.includes('UNSUPPORTED_PROTOCOL_VERSION'));
 });
 
 test('R12 Track 1: Session Management (Mcp-Session-Id)', async (t) => {
