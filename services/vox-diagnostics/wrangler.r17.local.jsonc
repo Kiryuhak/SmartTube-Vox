@@ -32,7 +32,12 @@
     "NO_PROD_KV": "true",
     "NO_PROD_R2": "true",
     "NO_PROD_WORKER_ROUTES": "true",
-    "SYNTHETIC_ONLY": "true"
+    "SYNTHETIC_ONLY": "true",
+    "CLOUDFLARE_ACCESS_TEAM_DOMAIN": "smarttube-vox",
+    "CLOUDFLARE_ACCESS_ISSUER": "https://smarttube-vox.cloudflareaccess.com",
+    "CLOUDFLARE_ACCESS_AUD": "vox-staging-access-app-aud-2026",
+    "OWNER_EMAIL_ALLOWLIST": "owner@smarttube.app,admin@smarttube.app",
+    "ACCESS_JWKS": "{\"keys\":[{\"kty\":\"RSA\",\"n\":\"jB2cPVhbpV1NzxDIiDvbMmxIisxitqsR0JBGl6TXsRqqlaWrb_RjLhFZ7GVXwK4l9OebTCmAiSZweA94H_KGjYBsSfoufJL7MhEATnbgVhBRidSSmqMm-fO5zyPHwUp01a3AR89ZXecij51w2jIrVwO4SFtfO7vnnnUWWE8D_i-4CbQJM5hhsq98mm-uvd6pFE-Maxxiyvv2D29ZqVYFTLj4D2BTo97gN5JwnYWcuF2gdizOqLVHWt1TmpzTp5jwSGrTxDWFQ8Kqm6Y8NC1dM63HiNFtZ3Rk0hiVqmHhbBteQh8ttIz_OMnKDDClYqVULB5ND9NfLBTdslEoS2Ihow\",\"e\":\"AQAB\",\"kid\":\"kid-staging-primary-2026\",\"alg\":\"RS256\",\"use\":\"sig\"},{\"kty\":\"RSA\",\"n\":\"4eccsVq4a6dGGMB_BWyJ4OFgfEAXITOtO5kxjUZC4n9tOW-1diTxtMquuwCJ4AhYLGuVoY_sKIYOKTWbOZGK5VhChOQIcAYeJ1jMcMGvvLNeMhsK9UYMgxz9OqVRdyuVfVq_yG6CobpCbU7FHQyqUe1F2eIWaN39Li0QlqIZLoMx7slBrd5fvkrNM4UoO8mqGfISbfgEUExYE90kradXqXMW1nNgK_rhjfdAA-wUFYZMTurkdeh0kgmJPdgL2xmOPK3-4fFNOLeIzkamwcdaObyOM90fibrFZIOg2Bh_EkLPKNg_92hbUbuTf0wys24kCh1w1fFpkCVkEUv_pMwU8Q\",\"e\":\"AQAB\",\"kid\":\"kid-staging-rotation-2026\",\"alg\":\"RS256\",\"use\":\"sig\"}]}"
   },
   "observability": {
     "enabled": false

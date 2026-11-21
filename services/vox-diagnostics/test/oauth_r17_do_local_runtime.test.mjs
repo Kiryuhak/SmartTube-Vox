@@ -31,6 +31,9 @@ import cp from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createStagingWorker, StagingOAuthDurableObject } from '../src/staging_worker.mjs';
+import { createTestAccessJwt, TEST_JWKS } from './fixtures/test_jwt_keys.mjs';
+
+const VALID_ACCESS_JWT = createTestAccessJwt();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -228,6 +231,7 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -240,10 +244,11 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'x-vox-owner-session': 'owner_sess_stag_verified'
+        'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT
       },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -275,9 +280,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -323,9 +329,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -384,9 +391,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -424,9 +432,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -465,9 +474,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -531,9 +541,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier: freshVerifier, codeChallenge: freshChallenge } = generatePkcePair();
     const freshAuthRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: freshChallenge,
@@ -569,9 +580,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -635,9 +647,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -678,9 +691,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -870,16 +884,21 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
 
     const workerWithFailingDO = createStagingWorker({
       OAUTH_STORAGE: failingDO,
-      REQUIRE_DO_STORAGE: true
+      REQUIRE_DO_STORAGE: true,
+      ACCESS_JWKS: TEST_JWKS,
+      CLOUDFLARE_ACCESS_AUD: 'vox-staging-access-app-aud-2026',
+      CLOUDFLARE_ACCESS_ISSUER: 'https://smarttube-vox.cloudflareaccess.com',
+      OWNER_EMAIL_ALLOWLIST: 'owner@smarttube.app'
     });
 
     // 1. Authorize attempt under failure -> 500 server_error
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authReq = new Request('https://staging.internal.smarttube.app/oauth/authorize', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,
@@ -967,9 +986,10 @@ describe('VOX12-R17 Track A: Real Local Cloudflare Workers + Durable Object Runt
     const { codeVerifier, codeChallenge } = generatePkcePair();
     const authRes = await fetch(`${SERVER_URL}/oauth/authorize`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-vox-owner-session': 'owner_sess_stag_verified' },
+      headers: { 'Content-Type': 'application/json', 'Cf-Access-Jwt-Assertion': VALID_ACCESS_JWT },
       body: JSON.stringify({
         response_type: 'code',
+        consent: true,
         client_id: 'chatgpt-client',
         redirect_uri: 'https://chat.openai.com/aip/callback',
         code_challenge: codeChallenge,

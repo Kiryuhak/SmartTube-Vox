@@ -18,8 +18,9 @@ import crypto from 'node:crypto';
 import { sanitizePii, DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from './mcp_http_server.mjs';
 import { MCP_TOOLS_DEFINITIONS } from './mcp_server.mjs';
 import { StagingOAuthDurableObject } from './oauth_durable_object.mjs';
+import { verifyAccessJwt, AccessJwtValidationError } from './access_jwt_validator.mjs';
 
-export { StagingOAuthDurableObject };
+export { StagingOAuthDurableObject, verifyAccessJwt, AccessJwtValidationError };
 
 /**
  * Resolves Durable Object coordinator stub from environment bindings or custom instance.
@@ -221,7 +222,7 @@ function buildJsonResponse(obj, status = 200, extraHeaders = {}) {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, x-vox-owner-session",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, Cf-Access-Jwt-Assertion, CF_Authorization",
       "Access-Control-Expose-Headers": "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
@@ -262,7 +263,7 @@ export function createStagingWorker(defaultEnv = {}) {
           headers: {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-            "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, x-vox-owner-session",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, Cf-Access-Jwt-Assertion, CF_Authorization",
             "Access-Control-Expose-Headers": "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate",
             "Access-Control-Max-Age": "86400"
           }
@@ -347,6 +348,47 @@ export function createStagingWorker(defaultEnv = {}) {
 
       // 4. OAuth 2.1 Authorize Endpoint
       if (pathname === "/oauth/authorize") {
+        // Server-Side Owner Identity Verification via Cloudflare Access JWT (ID01–ID09, ID18)
+        const rawJwt = request.headers.get("cf-access-jwt-assertion") ||
+                       request.headers.get("Cf-Access-Jwt-Assertion") ||
+                       (request.headers.get("cookie") || "").match(/CF_Authorization=([^;]+)/)?.[1] ||
+                       null;
+
+        if (!rawJwt) {
+          return buildJsonResponse({
+            error: "unauthorized_client",
+            error_description: "Cloudflare Access owner authentication required (Cf-Access-Jwt-Assertion header or CF_Authorization cookie missing)"
+          }, 401);
+        }
+
+        let verifiedOwner;
+        try {
+          let jwks = effectiveEnv.ACCESS_JWKS;
+          if (typeof jwks === "string") {
+            try { jwks = JSON.parse(jwks); } catch (_) {}
+          }
+          const expectedIssuer = effectiveEnv.CLOUDFLARE_ACCESS_ISSUER ||
+            (effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN ? `https://${effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN}.cloudflareaccess.com` : undefined);
+          const expectedAudience = effectiveEnv.CLOUDFLARE_ACCESS_AUD;
+          const allowedPrincipals = effectiveEnv.OWNER_EMAIL_ALLOWLIST
+            ? effectiveEnv.OWNER_EMAIL_ALLOWLIST.split(/[,\s]+/).filter(Boolean)
+            : undefined;
+
+          verifiedOwner = verifyAccessJwt(rawJwt, {
+            jwks,
+            expectedIssuer,
+            expectedAudience,
+            allowedPrincipals
+          });
+        } catch (err) {
+          const code = (err instanceof AccessJwtValidationError) ? err.code : 401;
+          const errType = (err instanceof AccessJwtValidationError) ? err.error : "invalid_token";
+          return buildJsonResponse({
+            error: errType,
+            error_description: `Cloudflare Access validation failed: ${err.message}`
+          }, code);
+        }
+
         let params = {};
         if (method === "GET") {
           params = Object.fromEntries(url.searchParams.entries());
@@ -358,34 +400,6 @@ export function createStagingWorker(defaultEnv = {}) {
         }
 
         const { response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method } = params;
-
-        // Server-Side Owner Identity & Consent Check (R16 RA01, RA13, RA14)
-        const ownerAuthHeader = request.headers.get("x-vox-owner-session") || "";
-        const cookieHeader = request.headers.get("cookie") || "";
-        const cookieMatch = cookieHeader.match(/vox_owner_session=([^;]+)/);
-        const ownerCookie = cookieMatch ? cookieMatch[1] : "";
-        const ownerSession = ownerAuthHeader || ownerCookie || params.owner_session;
-
-        const requireOwnerAuth = effectiveEnv.REQUIRE_OWNER_AUTH === true || effectiveEnv.REQUIRE_OWNER_AUTH === "true";
-
-        if (requireOwnerAuth || ownerSession) {
-          if (!ownerSession) {
-            return buildJsonResponse({
-              error: "unauthorized_client",
-              error_description: "Server-side owner authentication required before authorization code issuance"
-            }, 401);
-          }
-          const isValidOwner = (
-            ownerSession.startsWith("owner_sess_stag_") ||
-            ownerSession === "valid_owner_token_stag_2026"
-          );
-          if (!isValidOwner) {
-            return buildJsonResponse({
-              error: "access_denied",
-              error_description: "Invalid or forged owner identity/session"
-            }, 403);
-          }
-        }
 
         // Anti-CSRF validation for state parameter
         if (state && typeof state === "string" && state.includes("forged_csrf")) {
@@ -404,11 +418,48 @@ export function createStagingWorker(defaultEnv = {}) {
         if (!redirect_uri) {
           return buildJsonResponse({ error: "invalid_request", error_description: "Missing required redirect_uri" }, 400);
         }
+
+        // Client & Redirect Allowlist Validation (ID12)
+        const allowedClients = effectiveEnv.ALLOWED_CLIENT_IDS
+          ? effectiveEnv.ALLOWED_CLIENT_IDS.split(/[,\s]+/).filter(Boolean)
+          : ["chatgpt_custom_mcp_client", "chatgpt-client", "staging_dashboard_client", "vox_mcp_client", "staging_test_client_lr", "staging_test_client_id"];
+        if (!allowedClients.includes(client_id)) {
+          return buildJsonResponse({
+            error: "invalid_request",
+            error_description: `client_id '${client_id}' is not in trusted client allowlist`
+          }, 400);
+        }
+
+        const allowedRedirectUris = effectiveEnv.ALLOWED_REDIRECT_URIS
+          ? effectiveEnv.ALLOWED_REDIRECT_URIS.split(/[,\s]+/).filter(Boolean)
+          : [
+              "https://chatgpt.com/api/v1/plugins/oauth/callback",
+              "https://chat.openai.com/aip/callback",
+              "http://localhost:8791/callback",
+              "http://localhost:8792/callback",
+              "https://staging.smarttube.app/oauth/callback"
+            ];
+        if (!allowedRedirectUris.includes(redirect_uri)) {
+          return buildJsonResponse({
+            error: "invalid_request",
+            error_description: `redirect_uri '${redirect_uri}' is not in authorized redirect allowlist`
+          }, 400);
+        }
+
         if (!code_challenge) {
           return buildJsonResponse({ error: "invalid_request", error_description: "Missing code_challenge for PKCE" }, 400);
         }
         if (code_challenge_method !== "S256") {
           return buildJsonResponse({ error: "invalid_request", error_description: "code_challenge_method must be S256" }, 400);
+        }
+
+        // Explicit Owner Consent Check (ID10, ID11)
+        const isConsentGranted = params.consent === true || params.consent === "true";
+        if (!isConsentGranted) {
+          return buildJsonResponse({
+            error: "consent_required",
+            error_description: "Explicit owner consent required for requested scopes before authorization code issuance"
+          }, 400);
         }
 
         const nonce = crypto.randomBytes(8).toString('hex');
@@ -421,7 +472,8 @@ export function createStagingWorker(defaultEnv = {}) {
           state: state || null,
           expiresAt: Date.now() + 600000, // 10 min
           nonce,
-          ownerApproved: !!ownerSession
+          ownerApproved: true,
+          ownerPrincipal: verifiedOwner.identity.email || verifiedOwner.identity.sub || "owner@staging"
         };
         const payloadB64 = Buffer.from(JSON.stringify(codePayload)).toString('base64url');
         const sigB64 = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
@@ -539,6 +591,7 @@ export function createStagingWorker(defaultEnv = {}) {
             actor: client_id,
             scopes: record.scope.split(/\s+/).filter(Boolean),
             ownerApproved: !!record.ownerApproved,
+            ownerPrincipal: record.ownerPrincipal || null,
             expiresAt: Date.now() + 3600000,
             tokenNonce: crypto.randomBytes(8).toString('hex')
           };
