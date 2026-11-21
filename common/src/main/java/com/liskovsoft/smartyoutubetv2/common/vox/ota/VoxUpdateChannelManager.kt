@@ -83,7 +83,47 @@ class VoxUpdateChannelManager private constructor(private val context: Context) 
         if (buildChannel == VoxBuildChannel.QA) {
             return VoxUpdateChannel.QA
         }
-        return if (buildChannel.isPreRelease) VoxUpdateChannel.BETA else VoxUpdateChannel.STABLE
+        // Инвариант VOX 12: по умолчанию канал ВСЕГДА STABLE (бета только при явном opt-in в настройках)
+        return VoxUpdateChannel.STABLE
+    }
+
+    /**
+     * Проверяет, включён ли явный opt-in для участия в бета-тестировании.
+     */
+    fun isBetaOptIn(): Boolean {
+        return getUpdateChannel() == VoxUpdateChannel.BETA
+    }
+
+    /**
+     * Устанавливает явный выбор участия в бета-тестировании.
+     */
+    fun setBetaOptIn(optIn: Boolean) {
+        setUpdateChannel(if (optIn) VoxUpdateChannel.BETA else VoxUpdateChannel.STABLE)
+    }
+
+    /**
+     * Возвращает список URL-адресов манифестов для разрешения обновлений в зависимости от выбранного канала.
+     * Для STABLE: stable.json -> fallback smarttube_vox.json
+     * Для BETA: beta.json + stable.json -> fallback smarttube_vox.json
+     */
+    fun resolveManifestUrls(baseOverride: String? = null): List<String> {
+        val base = baseOverride?.trimEnd('/') ?: "https://github.com/Kiryuhak/SmartTube-Vox/releases/latest/download"
+        val channel = getUpdateChannel()
+        return when (channel) {
+            VoxUpdateChannel.STABLE -> listOf(
+                "$base/stable.json",
+                "$base/smarttube_vox.json"
+            )
+            VoxUpdateChannel.BETA -> listOf(
+                "$base/beta.json",
+                "$base/stable.json",
+                "$base/smarttube_vox.json"
+            )
+            VoxUpdateChannel.QA -> listOf(
+                "$base/qa.json",
+                "$base/smarttube_vox.json"
+            )
+        }
     }
 
     /**

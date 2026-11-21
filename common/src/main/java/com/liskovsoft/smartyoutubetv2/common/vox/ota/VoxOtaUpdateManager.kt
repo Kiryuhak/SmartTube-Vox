@@ -641,6 +641,7 @@ class VoxOtaUpdateManager(private val context: Context) {
 
         // Сначала пробуем конфигурационные URL манифестов
         if (!manifestUrls.isNullOrEmpty()) {
+            val candidateReleases = mutableListOf<VoxReleaseInfo>()
             for (url in manifestUrls) {
                 val safeUrl = sanitizeUrl(url)
                 VoxSafeLogger.info(
@@ -652,7 +653,7 @@ class VoxOtaUpdateManager(private val context: Context) {
                 try {
                     val content = downloadString(url)
                     val parsed = VoxOtaReleaseParser.parseRelease(content, channel, currentVersion, installedVersionCode)
-                    return parsed
+                    candidateReleases.add(parsed)
                 } catch (e: Exception) {
                     val is404 = (e as? VoxOtaException)?.httpStatus == 404 || (e as? VoxOtaException)?.code == VoxOtaErrorCode.RELEASE_NOT_FOUND || (e as? VoxOtaException)?.code == VoxOtaErrorCode.MANIFEST_MISSING
                     if (is404) {
@@ -665,6 +666,18 @@ class VoxOtaUpdateManager(private val context: Context) {
                     }
                     Log.w(TAG, "Failed to fetch/parse manifest from $url: ${e.message}")
                 }
+            }
+
+            if (candidateReleases.isNotEmpty()) {
+                val best = VoxOtaReleaseParser.selectBestRelease(candidateReleases, currentVersion, channel, installedVersionCode)
+                if (best != null) {
+                    return best
+                }
+                throw VoxOtaException(
+                    VoxOtaErrorCode.NO_UPDATE,
+                    "No newer compatible release found in candidate manifests for $currentVersion",
+                    VoxOtaStage.COMPARE
+                )
             }
         }
 

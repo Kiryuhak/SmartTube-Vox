@@ -93,6 +93,11 @@ object VoxOtaReleaseParser {
                 return release
             }
 
+            // Вариант 1.5: Typed v12 Channel Manifest (stable.json, beta.json)
+            if (root.has("schemaVersion") || (root.has("channel") && root.has("versionName") && root.has("versionCode"))) {
+                return parseTypedChannelManifest(root, channel, currentVersion, installedVersionCode)
+            }
+
             // Вариант 2: Custom SmartTube VOX manifest (smarttube_vox.json)
             if (root.has("version") && (root.has("assets") || root.has("downloadUrl"))) {
                 return parseVoxManifest(root)
@@ -331,6 +336,171 @@ object VoxOtaReleaseParser {
             sha256SumsUrl = sha256SumsUrl,
             isPrerelease = isPrerelease,
             versionCode = versionCode
+        )
+    }
+
+    /**
+     * Разбирает типизированный манифест канала v12 (stable.json, beta.json).
+     * Строго валидирует канал, имя пакета, монотонность versionCode и отсутствие флага revoked.
+     */
+    @JvmStatic
+    fun parseTypedChannelManifest(
+        root: JSONObject,
+        channel: VoxUpdateChannel = VoxUpdateChannel.STABLE,
+        currentVersion: String? = null,
+        installedVersionCode: Long = 0L
+    ): VoxReleaseInfo {
+        val schemaVer = root.optInt("schemaVersion", 1)
+        val manifestChannel = root.optString("channel", "stable").lowercase().trim()
+        val versionName = root.getString("versionName")
+        val versionCode = root.getLong("versionCode")
+        val pkgName = root.optString("packageName", "")
+        val minSdk = root.optInt("minSdk", 19)
+        val releaseStatus = root.optString("releaseStatus", "published")
+
+        // Fail-closed на отозванный релиз
+        if (releaseStatus.equals("revoked", ignoreCase = true)) {
+            throw VoxOtaException(
+                VoxOtaErrorCode.RELEASE_NOT_FOUND,
+                "Release $versionName is marked as revoked on server",
+                VoxOtaStage.PARSE
+            )
+        }
+
+        // Проверка соответствия пакета приложения
+        if (pkgName.isNotEmpty() && pkgName != "io.github.kiryuhak.smarttubevot.stable") {
+            throw VoxOtaException(
+                VoxOtaErrorCode.PACKAGE_MISMATCH,
+                "Manifest package '$pkgName' does not match expected 'io.github.kiryuhak.smarttubevot.stable'",
+                VoxOtaStage.PARSE
+            )
+        }
+
+        // Изоляция каналов: Stable клиент строго отклоняет манифест бета-канала
+        if (channel == VoxUpdateChannel.STABLE && manifestChannel != "stable") {
+            throw VoxOtaException(
+                VoxOtaErrorCode.CHANNEL_MISMATCH,
+                "Manifest channel '$manifestChannel' is rejected on STABLE channel",
+                VoxOtaStage.PARSE
+            )
+        }
+
+        // Инвариант монотонности versionCode: candidate.versionCode > installedVersionCode
+        if (installedVersionCode > 0L && versionCode <= installedVersionCode) {
+            throw VoxOtaException(
+                VoxOtaErrorCode.VERSION_NOT_NEWER,
+                "Candidate versionCode $versionCode is not newer than installed $installedVersionCode",
+                VoxOtaStage.COMPARE
+            )
+        }
+
+        val changelog = mutableListOf<String>()
+        val chArr = root.optJSONArray("changelog")
+        if (chArr != null) {
+            for (i in 0 until chArr.length()) {
+                changelog.add(chArr.getString(i))
+            }
+        } else {
+            changelog.addAll(parseChangelogText(root.optString("changelog", "")))
+        }
+
+        val assets = mutableListOf<VoxReleaseAsset>()
+        var sha256SumsUrl: String? = null
+        val assetsArr = root.optJSONArray("assets")
+        if (assetsArr != null) {
+            for (i in 0 until assetsArr.length()) {
+                val a = assetsArr.getJSONObject(i)
+                val name = a.getString("name")
+                val downloadUrl = a.getString("downloadUrl")
+                val size = a.optLong("sizeBytes", a.optLong("size", 0L))
+                val sha = a.optString("sha256", "").takeIf { it.isNotBlank() }
+                val certSha = a.optString("certificateSha256", "").takeIf { it.isNotBlank() }
+                val abi = a.optString("abi", "universal")
+
+                assets.add(
+                    VoxReleaseAsset(
+                        name = name,
+                        downloadUrl = downloadUrl,
+                        sizeBytes = size,
+                        sha256 = sha,
+                        certificateSha256 = certSha,
+                        abi = abi
+                    )
+                )
+                if (name.equals("SHA256SUMS.txt", ignoreCase = true)) {
+                    sha256SumsUrl = downloadUrl
+                }
+            }
+        } else if (root.has("downloadUrl")) {
+            val downloadUrl = root.getString("downloadUrl")
+            assets.add(
+                VoxReleaseAsset(
+                    name = "SmartTube_vot_${versionName}_universal.apk",
+                    downloadUrl = downloadUrl,
+                    sizeBytes = root.optLong("sizeBytes", 0L),
+                    sha256 = root.optString("sha256", "").takeIf { it.isNotBlank() },
+                    certificateSha256 = root.optString("certificateSha256", "").takeIf { it.isNotBlank() },
+                    abi = "universal"
+                )
+            )
+        }
+
+        val isPre = manifestChannel != "stable" || (VoxVersionComparator.parseVersion(versionName)?.isPreRelease ?: false)
+
+        return VoxReleaseInfo(
+            tagName = "v$versionName",
+            versionName = versionName,
+            changelog = changelog,
+            assets = assets,
+            sha256SumsUrl = sha256SumsUrl,
+            isPrerelease = isPre,
+            versionCode = versionCode,
+            channel = manifestChannel,
+            packageName = pkgName,
+            minSdk = minSdk,
+            releaseStatus = releaseStatus,
+            schemaVersion = schemaVer
+        )
+    }
+
+    /**
+     * Разбирает несколько манифестов (например, beta.json и stable.json для канала Beta)
+     * и выбирает наилучший совместимый релиз с максимальным versionCode > installedVersionCode.
+     */
+    @JvmStatic
+    fun parseMultipleManifests(
+        manifestContents: List<String>,
+        channel: VoxUpdateChannel = VoxUpdateChannel.STABLE,
+        currentVersion: String? = null,
+        installedVersionCode: Long = 0L
+    ): VoxReleaseInfo {
+        val candidates = mutableListOf<VoxReleaseInfo>()
+        for (content in manifestContents) {
+            try {
+                val rel = parseRelease(content, channel, currentVersion, installedVersionCode)
+                candidates.add(rel)
+            } catch (e: VoxOtaException) {
+                // Игнорируем несовпадение канала или отсутствие обновления в отдельном манифесте
+                if (e.code != VoxOtaErrorCode.NO_UPDATE &&
+                    e.code != VoxOtaErrorCode.VERSION_NOT_NEWER &&
+                    e.code != VoxOtaErrorCode.CHANNEL_MISMATCH &&
+                    e.code != VoxOtaErrorCode.RELEASE_NOT_FOUND) {
+                    throw e
+                }
+            }
+        }
+        if (candidates.isEmpty()) {
+            throw VoxOtaException(
+                VoxOtaErrorCode.NO_UPDATE,
+                "No update available across ${manifestContents.size} checked manifests",
+                VoxOtaStage.COMPARE
+            )
+        }
+        val best = selectBestRelease(candidates, currentVersion, channel, installedVersionCode)
+        return best ?: throw VoxOtaException(
+            VoxOtaErrorCode.NO_UPDATE,
+            "No compatible candidate found among manifests",
+            VoxOtaStage.COMPARE
         )
     }
 

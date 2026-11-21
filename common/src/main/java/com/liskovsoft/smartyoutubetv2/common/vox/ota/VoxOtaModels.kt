@@ -192,12 +192,15 @@ class VoxOtaException(
 }
 
 /**
- * Описание ассета релиза GitHub.
+ * Описание ассета релиза GitHub и манифестов каналов v12.
  */
 data class VoxReleaseAsset(
     val name: String,
     val downloadUrl: String,
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    val sha256: String? = null,
+    val certificateSha256: String? = null,
+    val abi: String = "universal"
 )
 
 /**
@@ -210,5 +213,10 @@ data class VoxReleaseInfo(
     val assets: List<VoxReleaseAsset>,
     val sha256SumsUrl: String? = null,
     val isPrerelease: Boolean = false,
-    val versionCode: Long? = null
+    val versionCode: Long? = null,
+    val channel: String? = null,
+    val packageName: String? = null,
+    val minSdk: Int? = null,
+    val releaseStatus: String? = null,
+    val schemaVersion: Int? = null
 )
