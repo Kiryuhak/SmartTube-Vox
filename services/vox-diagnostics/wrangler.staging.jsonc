@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vox-diagnostics-staging",
+  "workers_dev": true,
+  "main": "src/staging_worker.mjs",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "vars": {
+    "ENVIRONMENT": "staging",
+    "READ_ONLY_MODE": "true",
+    "OWNER_GATE_B_STATUS": "PREPARED_NOT_DEPLOYED",
+    "WRITE_GATE_ENFORCED": "true",
+    "ALLOW_PRODUCTION_MUTATION": "false"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vox_diagnostics_staging_db",
+      "database_id": "00000000-0000-0000-0000-000000000000-STAGING-ISOLATED"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

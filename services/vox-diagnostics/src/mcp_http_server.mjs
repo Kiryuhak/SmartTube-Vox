@@ -264,6 +264,9 @@ export function createMcpHttpServer(options = {}) {
   const issues = JSON.parse(JSON.stringify(options.issues || INITIAL_ISSUES));
   const idempotencyCache = new Map();
   const legacySseConnections = new Map(); // sessionId -> http.ServerResponse
+  const oauthCodes = new Map(); // code -> { clientId, redirectUri, codeChallenge, codeChallengeMethod, scope, state, expiresAt }
+  const oauthRefreshTokens = new Map(); // token -> { clientId, scope, originalToken }
+  const isReadOnlyMode = Boolean(options.readOnlyMode);
   const maxBodySizeBytes = options.maxBodySizeBytes || 1024 * 1024; // 1 MB limit
 
   const server = http.createServer((req, res) => {
@@ -303,6 +306,229 @@ export function createMcpHttpServer(options = {}) {
         bearer_methods_supported: ["header"],
         resource_documentation: "https://vox-platform.internal/docs/mcp"
       }, null, 2));
+    }
+
+    // RFC 8414 OAuth 2.0 Authorization Server Metadata (GET /.well-known/oauth-authorization-server)
+    if (req.method === "GET" && pathname === "/.well-known/oauth-authorization-server") {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.writeHead(200);
+      return res.end(JSON.stringify({
+        issuer: "https://auth.vox-platform.internal",
+        authorization_endpoint: "https://auth.vox-platform.internal/oauth/authorize",
+        token_endpoint: "https://auth.vox-platform.internal/oauth/token",
+        revocation_endpoint: "https://auth.vox-platform.internal/oauth/revoke",
+        jwks_uri: "https://auth.vox-platform.internal/.well-known/jwks.json",
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        scopes_supported: [
+          "diagnostics.read",
+          "issues.read",
+          "issues.propose"
+        ],
+        service_documentation: "https://vox-platform.internal/docs/oauth"
+      }, null, 2));
+    }
+
+    // Health ping (GET /health, GET /healthz, GET /)
+    if (req.method === "GET" && (pathname === "/health" || pathname === "/healthz")) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.writeHead(200);
+      return res.end(JSON.stringify({
+        status: "ok",
+        environment: isReadOnlyMode ? "staging" : "development",
+        read_only: isReadOnlyMode,
+        owner_gate_b: "PREPARED_NOT_DEPLOYED"
+      }));
+    }
+
+    // OAuth 2.1 Authorization Endpoint (GET /oauth/authorize, POST /oauth/authorize)
+    if (pathname === "/oauth/authorize") {
+      const handleAuthorize = (params) => {
+        const { response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method } = params;
+
+        if (response_type !== "code") {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "unsupported_response_type", error_description: "Only 'code' response_type is supported" }));
+        }
+        if (!client_id) {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "invalid_request", error_description: "Missing required client_id" }));
+        }
+        if (!redirect_uri) {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "invalid_request", error_description: "Missing required redirect_uri" }));
+        }
+        if (!code_challenge) {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "invalid_request", error_description: "Missing code_challenge for PKCE" }));
+        }
+        if (code_challenge_method !== "S256") {
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "invalid_request", error_description: "code_challenge_method must be S256" }));
+        }
+
+        const code = `authcode_${crypto.randomBytes(16).toString('hex')}`;
+        oauthCodes.set(code, {
+          clientId: client_id,
+          redirectUri: redirect_uri,
+          codeChallenge: code_challenge,
+          codeChallengeMethod: code_challenge_method,
+          scope: scope || "diagnostics.read issues.read",
+          state: state || null,
+          expiresAt: Date.now() + 600000 // 10 minutes
+        });
+
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.writeHead(200);
+        return res.end(JSON.stringify({ code, state: state || null }));
+      };
+
+      if (req.method === "GET") {
+        const params = Object.fromEntries(urlObj.searchParams.entries());
+        return handleAuthorize(params);
+      } else if (req.method === "POST") {
+        let body = "";
+        req.on("data", c => { body += c; });
+        req.on("end", () => {
+          let params = {};
+          try { params = JSON.parse(body); } catch (_) {
+            params = Object.fromEntries(new URLSearchParams(body).entries());
+          }
+          return handleAuthorize(params);
+        });
+        return;
+      }
+    }
+
+    // OAuth 2.1 Token Endpoint (POST /oauth/token)
+    if (req.method === "POST" && pathname === "/oauth/token") {
+      let body = "";
+      req.on("data", c => { body += c; });
+      req.on("end", () => {
+        let params = {};
+        try { params = JSON.parse(body); } catch (_) {
+          params = Object.fromEntries(new URLSearchParams(body).entries());
+        }
+
+        const { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+        if (grant_type === "authorization_code") {
+          if (!code || !code_verifier || !client_id) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_request", error_description: "Missing required token parameters (code, code_verifier, client_id)" }));
+          }
+
+          const record = oauthCodes.get(code);
+          if (!record || Date.now() > record.expiresAt) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_grant", error_description: "Authorization code is invalid or expired" }));
+          }
+
+          if (record.clientId !== client_id) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_grant", error_description: "client_id mismatch" }));
+          }
+
+          if (redirect_uri && record.redirectUri !== redirect_uri) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_grant", error_description: "redirect_uri mismatch" }));
+          }
+
+          // Compute S256 PKCE digest: BASE64URL-ENCODE(SHA256(code_verifier))
+          const computedChallenge = crypto.createHash("sha256").update(code_verifier).digest("base64url");
+          if (computedChallenge !== record.codeChallenge) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_grant", error_description: "PKCE verification failed: code_verifier does not match code_challenge" }));
+          }
+
+          // One-time code consumption
+          oauthCodes.delete(code);
+
+          const accessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
+          const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
+          const scopes = record.scope.split(/\s+/).filter(Boolean);
+
+          TOKEN_REGISTRY[accessToken] = {
+            actor: client_id,
+            scopes: scopes,
+            ownerApproved: false,
+            expiresAt: Date.now() + 3600000 // 1 hour
+          };
+
+          oauthRefreshTokens.set(newRefreshToken, {
+            clientId: client_id,
+            scope: record.scope,
+            originalToken: accessToken
+          });
+
+          res.writeHead(200);
+          return res.end(JSON.stringify({
+            access_token: accessToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+            refresh_token: newRefreshToken,
+            scope: record.scope
+          }));
+        } else if (grant_type === "refresh_token") {
+          if (!refresh_token) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_request", error_description: "Missing refresh_token" }));
+          }
+          const refRecord = oauthRefreshTokens.get(refresh_token);
+          if (!refRecord) {
+            res.writeHead(400);
+            return res.end(JSON.stringify({ error: "invalid_grant", error_description: "Invalid or expired refresh_token" }));
+          }
+          const newAccessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
+          TOKEN_REGISTRY[newAccessToken] = {
+            actor: refRecord.clientId,
+            scopes: refRecord.scope.split(/\s+/).filter(Boolean),
+            ownerApproved: false,
+            expiresAt: Date.now() + 3600000
+          };
+          res.writeHead(200);
+          return res.end(JSON.stringify({
+            access_token: newAccessToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+            refresh_token: refresh_token,
+            scope: refRecord.scope
+          }));
+        } else {
+          res.writeHead(400);
+          return res.end(JSON.stringify({ error: "unsupported_grant_type", error_description: `Grant type '${grant_type}' is not supported` }));
+        }
+      });
+      return;
+    }
+
+    // OAuth 2.1 Revocation Endpoint (POST /oauth/revoke)
+    if (req.method === "POST" && pathname === "/oauth/revoke") {
+      let body = "";
+      req.on("data", c => { body += c; });
+      req.on("end", () => {
+        let params = {};
+        try { params = JSON.parse(body); } catch (_) {
+          params = Object.fromEntries(new URLSearchParams(body).entries());
+        }
+        const tokenToRevoke = params.token;
+        if (tokenToRevoke && TOKEN_REGISTRY[tokenToRevoke]) {
+          TOKEN_REGISTRY[tokenToRevoke].revoked = true;
+        }
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.writeHead(200);
+        return res.end(JSON.stringify({ status: "revoked" }));
+      });
+      return;
     }
 
     // Legacy MCP 2024-11-05 SSE Transport: GET /sse
@@ -426,7 +652,8 @@ export function createMcpHttpServer(options = {}) {
       }
 
       // Check protocol version
-      const requestedHeaderVersion = req.headers["mcp-protocol-version"];
+      const rawHeaderVersion = req.headers["mcp-protocol-version"];
+      const requestedHeaderVersion = rawHeaderVersion ? rawHeaderVersion.split(",")[0].trim() : undefined;
       let negotiatedVersion = DEFAULT_PROTOCOL_VERSION;
 
       if (isMessagesEndpoint) {
@@ -590,7 +817,9 @@ export function createMcpHttpServer(options = {}) {
         }));
       }
 
-      if (token === "bearer-token-revoked") {
+      const session = TOKEN_REGISTRY[token];
+
+      if (token === "bearer-token-revoked" || session?.revoked) {
         res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Bearer token has been revoked."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
@@ -600,7 +829,6 @@ export function createMcpHttpServer(options = {}) {
         }));
       }
 
-      const session = TOKEN_REGISTRY[token];
       if (!session) {
         res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Invalid or unrecognized bearer token."`);
         res.writeHead(401);
@@ -611,7 +839,7 @@ export function createMcpHttpServer(options = {}) {
         }));
       }
 
-      if (session.expired) {
+      if (session.expired || (session.expiresAt && Date.now() > session.expiresAt)) {
         res.setHeader("WWW-Authenticate", `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Bearer token has expired."`);
         res.writeHead(401);
         return res.end(JSON.stringify({
@@ -632,11 +860,14 @@ export function createMcpHttpServer(options = {}) {
 
       // Method: tools/list
       if (method === "tools/list") {
-        const tools = MCP_TOOLS_DEFINITIONS.map(def => ({
+        let tools = MCP_TOOLS_DEFINITIONS.map(def => ({
           name: def.name,
           description: def.description,
           inputSchema: def.parameters
         }));
+        if (isReadOnlyMode) {
+          tools = tools.filter(t => !["vox_update_issue_status", "vox_add_issue_comment"].includes(t.name));
+        }
         const responseJson = JSON.stringify({
           jsonrpc: "2.0",
           id: rpcId,
@@ -668,6 +899,18 @@ export function createMcpHttpServer(options = {}) {
             jsonrpc: "2.0",
             id: rpcId,
             error: { code: -32601, message: `Tool not found: ${toolName}` }
+          }));
+        }
+
+        if (isReadOnlyMode && ["vox_update_issue_status", "vox_add_issue_comment"].includes(toolName)) {
+          res.writeHead(403);
+          return res.end(JSON.stringify({
+            jsonrpc: "2.0",
+            id: rpcId,
+            error: {
+              code: -32003,
+              message: "WRITE_GATE_BLOCKED: Staging environment is strictly read-only. Tool write execution is blocked."
+            }
           }));
         }
 
@@ -762,22 +1005,27 @@ export function createMcpHttpServer(options = {}) {
             }
 
             case "vox_get_issue": {
+              const targetId = args.id !== undefined ? args.id : args.issue_id;
               // Cross-tenant security boundary
-              if (typeof args.id === "string" && args.id.startsWith("EXTERNAL-")) {
+              if (typeof targetId === "string" && targetId.startsWith("EXTERNAL-")) {
                 res.writeHead(403);
                 return res.end(JSON.stringify({
                   jsonrpc: "2.0",
                   id: rpcId,
-                  error: { code: -32003, message: `CROSS_TENANT_ACCESS_DENIED: Issue ${args.id} belongs to a foreign namespace.` }
+                  error: { code: -32003, message: `CROSS_TENANT_ACCESS_DENIED: Issue ${targetId} belongs to a foreign namespace.` }
                 }));
               }
-              const item = issues.find(i => i.id === args.id);
+              const searchStr = String(targetId).replace(/^ISSUE-/i, "");
+              const item = issues.find(i => {
+                const iStr = String(i.id || i.issueId || "").replace(/^ISSUE-/i, "");
+                return iStr === searchStr;
+              });
               if (!item) {
                 res.writeHead(404);
                 return res.end(JSON.stringify({
                   jsonrpc: "2.0",
                   id: rpcId,
-                  error: { code: -32004, message: `ISSUE_NOT_FOUND: id ${args.id} does not exist.` }
+                  error: { code: -32004, message: `ISSUE_NOT_FOUND: id ${targetId} does not exist.` }
                 }));
               }
               const sanitizedItem = sanitizePii(item);
@@ -792,37 +1040,58 @@ export function createMcpHttpServer(options = {}) {
             }
 
             case "vox_propose_status_change": {
-              const item = issues.find(i => i.id === args.id);
+              const targetId = args.id !== undefined ? args.id : args.issue_id;
+              const searchStr = String(targetId).replace(/^ISSUE-/i, "");
+              const item = issues.find(i => {
+                const iStr = String(i.id || i.issueId || "").replace(/^ISSUE-/i, "");
+                return iStr === searchStr;
+              });
               if (!item) {
                 res.writeHead(404);
                 return res.end(JSON.stringify({
                   jsonrpc: "2.0",
                   id: rpcId,
-                  error: { code: -32004, message: `ISSUE_NOT_FOUND: id ${args.id} does not exist.` }
+                  error: { code: -32004, message: `ISSUE_NOT_FOUND: id ${targetId} does not exist.` }
                 }));
               }
 
+              if (args.expected_revision !== undefined && args.expected_revision !== item.revision) {
+                res.writeHead(409);
+                return res.end(JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: rpcId,
+                  error: {
+                    code: -32005,
+                    message: `CAS_CONFLICT: Issue #${targetId} revision is ${item.revision}, but proposal expected ${args.expected_revision}.`
+                  }
+                }));
+              }
+
+              const targetStatus = args.target_status || args.new_status;
+
               // State transition rule
               const allowed = VALID_TRANSITIONS[item.status] || [];
-              const isAllowed = allowed.includes(args.target_status);
-              const hasEvidence = Array.isArray(args.evidence_refs) && args.evidence_refs.length > 0;
+              const isAllowed = targetStatus ? allowed.includes(targetStatus) : false;
+              const hasEvidence = (Array.isArray(args.evidence_refs) && args.evidence_refs.length > 0) || Boolean(args.evidence_ref);
 
               // Neutralize prompt injection in reason: treat strictly as passive string
               const sanitizedReason = sanitizePii(String(args.reason || "").substring(0, 1000));
 
               const proposal = {
                 dry_run: true,
-                issue_id: args.id,
+                issue_id: targetId,
                 current_status: item.status,
-                proposed_status: args.target_status,
+                proposed_status: targetStatus,
                 current_revision: item.revision,
+                expected_revision: args.expected_revision !== undefined ? args.expected_revision : item.revision,
                 is_valid_transition: isAllowed,
                 has_sufficient_evidence: hasEvidence,
                 verdict: isAllowed && hasEvidence ? "PROPOSAL_VALID" : "PROPOSAL_REJECTED",
                 reason: isAllowed && hasEvidence
-                  ? `Transition from ${item.status} to ${args.target_status} validated with evidence.`
+                  ? `Transition from ${item.status} to ${targetStatus} validated with evidence.`
                   : `Invalid transition or missing required evidence references. Allowed from ${item.status}: [${allowed.join(", ")}].`,
-                provided_reason: sanitizedReason
+                provided_reason: sanitizedReason,
+                action: "PROPOSAL_VALIDATED_NO_MUTATION"
               };
 
               toolResult = {
