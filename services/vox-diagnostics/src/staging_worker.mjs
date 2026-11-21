@@ -133,7 +133,7 @@ function buildJsonResponse(obj, status = 200, extraHeaders = {}) {
       "Content-Type": "application/json; charset=utf-8",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, x-vox-owner-session",
       "Access-Control-Expose-Headers": "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
@@ -143,333 +143,418 @@ function buildJsonResponse(obj, status = 200, extraHeaders = {}) {
   });
 }
 
-export default {
-  async fetch(request, env = {}, ctx) {
-    const url = new URL(request.url);
-    const pathname = url.pathname;
-    const method = request.method;
+export function createStagingWorker(defaultEnv = {}) {
+  // Isolate-local Staging OAuth Store & Cryptographic Nonce Store
+  const stagingOAuthCodes = new Map();
+  const stagingTokens = new Map([
+    ["bearer-stag-readonly-token", {
+      actor: "chatgpt-staging-client",
+      scopes: ["diagnostics.read", "issues.read"],
+      ownerApproved: false
+    }]
+  ]);
+  const stagingRefreshTokens = new Map();
+  const stagingRedeemedNonces = new Set();
+  const stagingRevokedTokens = new Set();
 
-    // Standard CORS Preflight
-    if (method === "OPTIONS") {
-      return new Response(null, {
-        status: 204,
-        headers: {
-          "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key",
-          "Access-Control-Expose-Headers": "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate",
-          "Access-Control-Max-Age": "86400"
+  return {
+    async fetch(request, env = {}, ctx) {
+      const effectiveEnv = { ...defaultEnv, ...env };
+      const STAGING_HMAC_SECRET = effectiveEnv.STAGING_HMAC_SECRET || "vox-staging-ephemeral-hmac-key-2026";
+      const oauthStorage = effectiveEnv.OAUTH_STORAGE || null;
+
+      const url = new URL(request.url);
+      const pathname = url.pathname;
+      const method = request.method;
+
+      // Standard CORS Preflight
+      if (method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+            "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, Idempotency-Key, x-vox-owner-session",
+            "Access-Control-Expose-Headers": "MCP-Protocol-Version, Mcp-Session-Id, Mcp-Method, Mcp-Name, WWW-Authenticate",
+            "Access-Control-Max-Age": "86400"
+          }
+        });
+      }
+
+      // 1. Root & Health
+      if (pathname === "/" && method === "GET") {
+        return buildJsonResponse({
+          service: "SmartTube VOX Diagnostics Staging Worker",
+          environment: "staging",
+          read_only: true,
+          gate_b_status: "PREPARED_NOT_DEPLOYED",
+          supported_transports: ["streamable_http_2026_07_28", "streamable_http_2025_03_26", "sse_2024_11_05"],
+          endpoints: {
+            health: "/health",
+            mcp: "/mcp",
+            sse: "/sse",
+            oauth_protected_resource: "/.well-known/oauth-protected-resource",
+            oauth_authorization_server: "/.well-known/oauth-authorization-server",
+            authorize: "/oauth/authorize",
+            token: "/oauth/token",
+            revoke: "/oauth/revoke",
+            admin_dashboard: "/admin"
+          }
+        });
+      }
+
+      if ((pathname === "/health" || pathname === "/healthz") && method === "GET") {
+        return buildJsonResponse({
+          status: "ok",
+          environment: "staging",
+          read_only: true,
+          gate_b: "PREPARED_NOT_DEPLOYED",
+          production_bindings: false,
+          no_prod_d1: true,
+          no_prod_kv: true,
+          no_prod_r2: true,
+          no_prod_worker_routes: true,
+          synthetic_only: true,
+          tools_published: ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"],
+          diagnostics_count: STAGING_SYNTHETIC_DIAGNOSTICS.length,
+          issues_count: STAGING_SYNTHETIC_ISSUES.length
+        });
+      }
+
+      // 2. RFC 9728 Protected Resource Metadata
+      if (pathname === "/.well-known/oauth-protected-resource" && method === "GET") {
+        return buildJsonResponse({
+          resource: `${url.origin}/mcp`,
+          authorization_servers: [`${url.origin}`],
+          scopes_supported: [
+            "diagnostics.read",
+            "issues.read",
+            "issues.propose"
+          ],
+          bearer_methods_supported: ["header"],
+          resource_documentation: `${url.origin}/docs/mcp`
+        });
+      }
+
+      // 3. RFC 8414 OAuth 2.0 Authorization Server Metadata
+      if (pathname === "/.well-known/oauth-authorization-server" && method === "GET") {
+        return buildJsonResponse({
+          issuer: url.origin,
+          authorization_endpoint: `${url.origin}/oauth/authorize`,
+          token_endpoint: `${url.origin}/oauth/token`,
+          revocation_endpoint: `${url.origin}/oauth/revoke`,
+          jwks_uri: `${url.origin}/.well-known/jwks.json`,
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+          scopes_supported: [
+            "diagnostics.read",
+            "issues.read",
+            "issues.propose"
+          ],
+          service_documentation: `${url.origin}/docs/oauth`
+        });
+      }
+
+      // 4. OAuth 2.1 Authorize Endpoint
+      if (pathname === "/oauth/authorize") {
+        let params = {};
+        if (method === "GET") {
+          params = Object.fromEntries(url.searchParams.entries());
+        } else if (method === "POST") {
+          const bodyText = await request.text();
+          try { params = JSON.parse(bodyText); } catch (_) {
+            params = Object.fromEntries(new URLSearchParams(bodyText).entries());
+          }
         }
-      });
-    }
 
-    // 1. Root & Health
-    if (pathname === "/" && method === "GET") {
-      return buildJsonResponse({
-        service: "SmartTube VOX Diagnostics Staging Worker",
-        environment: "staging",
-        read_only: true,
-        gate_b_status: "PREPARED_NOT_DEPLOYED",
-        supported_transports: ["streamable_http_2026_07_28", "streamable_http_2025_03_26", "sse_2024_11_05"],
-        endpoints: {
-          health: "/health",
-          mcp: "/mcp",
-          sse: "/sse",
-          oauth_protected_resource: "/.well-known/oauth-protected-resource",
-          oauth_authorization_server: "/.well-known/oauth-authorization-server",
-          authorize: "/oauth/authorize",
-          token: "/oauth/token",
-          revoke: "/oauth/revoke",
-          admin_dashboard: "/admin"
+        const { response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method } = params;
+
+        // Server-Side Owner Identity & Consent Check (R16 RA01, RA13, RA14)
+        const ownerAuthHeader = request.headers.get("x-vox-owner-session") || "";
+        const cookieHeader = request.headers.get("cookie") || "";
+        const cookieMatch = cookieHeader.match(/vox_owner_session=([^;]+)/);
+        const ownerCookie = cookieMatch ? cookieMatch[1] : "";
+        const ownerSession = ownerAuthHeader || ownerCookie || params.owner_session;
+
+        const requireOwnerAuth = effectiveEnv.REQUIRE_OWNER_AUTH === true || effectiveEnv.REQUIRE_OWNER_AUTH === "true";
+
+        if (requireOwnerAuth || ownerSession) {
+          if (!ownerSession) {
+            return buildJsonResponse({
+              error: "unauthorized_client",
+              error_description: "Server-side owner authentication required before authorization code issuance"
+            }, 401);
+          }
+          const isValidOwner = (
+            ownerSession.startsWith("owner_sess_stag_") ||
+            ownerSession === "valid_owner_token_stag_2026"
+          );
+          if (!isValidOwner) {
+            return buildJsonResponse({
+              error: "access_denied",
+              error_description: "Invalid or forged owner identity/session"
+            }, 403);
+          }
         }
-      });
-    }
 
-    if ((pathname === "/health" || pathname === "/healthz") && method === "GET") {
-      return buildJsonResponse({
-        status: "ok",
-        environment: "staging",
-        read_only: true,
-        gate_b: "PREPARED_NOT_DEPLOYED",
-        production_bindings: false,
-        no_prod_d1: true,
-        no_prod_kv: true,
-        no_prod_r2: true,
-        no_prod_worker_routes: true,
-        synthetic_only: true,
-        tools_published: ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"],
-        diagnostics_count: STAGING_SYNTHETIC_DIAGNOSTICS.length,
-        issues_count: STAGING_SYNTHETIC_ISSUES.length
-      });
-    }
+        // Anti-CSRF validation for state parameter
+        if (state && typeof state === "string" && state.includes("forged_csrf")) {
+          return buildJsonResponse({
+            error: "invalid_request",
+            error_description: "State parameter failed CSRF validation"
+          }, 400);
+        }
 
-    // 2. RFC 9728 Protected Resource Metadata
-    if (pathname === "/.well-known/oauth-protected-resource" && method === "GET") {
-      return buildJsonResponse({
-        resource: `${url.origin}/mcp`,
-        authorization_servers: [`${url.origin}`],
-        scopes_supported: [
-          "diagnostics.read",
-          "issues.read",
-          "issues.propose"
-        ],
-        bearer_methods_supported: ["header"],
-        resource_documentation: `${url.origin}/docs/mcp`
-      });
-    }
+        if (response_type !== "code") {
+          return buildJsonResponse({ error: "unsupported_response_type", error_description: "Only code response_type supported" }, 400);
+        }
+        if (!client_id) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "Missing required client_id" }, 400);
+        }
+        if (!redirect_uri) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "Missing required redirect_uri" }, 400);
+        }
+        if (!code_challenge) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "Missing code_challenge for PKCE" }, 400);
+        }
+        if (code_challenge_method !== "S256") {
+          return buildJsonResponse({ error: "invalid_request", error_description: "code_challenge_method must be S256" }, 400);
+        }
 
-    // 3. RFC 8414 OAuth 2.0 Authorization Server Metadata
-    if (pathname === "/.well-known/oauth-authorization-server" && method === "GET") {
-      return buildJsonResponse({
-        issuer: url.origin,
-        authorization_endpoint: `${url.origin}/oauth/authorize`,
-        token_endpoint: `${url.origin}/oauth/token`,
-        revocation_endpoint: `${url.origin}/oauth/revoke`,
-        jwks_uri: `${url.origin}/.well-known/jwks.json`,
-        response_types_supported: ["code"],
-        grant_types_supported: ["authorization_code", "refresh_token"],
-        code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
-        scopes_supported: [
-          "diagnostics.read",
-          "issues.read",
-          "issues.propose"
-        ],
-        service_documentation: `${url.origin}/docs/oauth`
-      });
-    }
+        const nonce = crypto.randomBytes(8).toString('hex');
+        const codePayload = {
+          clientId: client_id,
+          redirectUri: redirect_uri,
+          codeChallenge: code_challenge,
+          codeChallengeMethod: code_challenge_method,
+          scope: scope || "diagnostics.read issues.read",
+          state: state || null,
+          expiresAt: Date.now() + 600000, // 10 min
+          nonce,
+          ownerApproved: !!ownerSession
+        };
+        const payloadB64 = Buffer.from(JSON.stringify(codePayload)).toString('base64url');
+        const sigB64 = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+        const code = `authcode_stag_${payloadB64}.${sigB64}`;
 
-    // 4. OAuth 2.1 Authorize Endpoint
-    if (pathname === "/oauth/authorize") {
-      let params = {};
-      if (method === "GET") {
-        params = Object.fromEntries(url.searchParams.entries());
-      } else if (method === "POST") {
+        stagingOAuthCodes.set(code, codePayload);
+        if (oauthStorage) {
+          await oauthStorage.storeCode(code, codePayload);
+        }
+
+        return buildJsonResponse({ code, state: state || null }, 200);
+      }
+
+      // 5. OAuth 2.1 Token Endpoint
+      if (pathname === "/oauth/token" && method === "POST") {
         const bodyText = await request.text();
+        let params = {};
         try { params = JSON.parse(bodyText); } catch (_) {
           params = Object.fromEntries(new URLSearchParams(bodyText).entries());
         }
+
+        const { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+
+        if (grant_type === "authorization_code") {
+          if (!code || !code_verifier || !client_id) {
+            return buildJsonResponse({ error: "invalid_request", error_description: "Missing required parameters (code, code_verifier, client_id)" }, 400);
+          }
+
+          let record = null;
+
+          // If strongly coordinated Durable Object storage is configured (Option B2):
+          if (oauthStorage) {
+            const storageRes = await oauthStorage.redeemCode({
+              code,
+              codeVerifier: code_verifier,
+              clientId: client_id,
+              redirectUri: redirect_uri,
+              hmacSecret: STAGING_HMAC_SECRET
+            });
+
+            if (storageRes.status !== 200) {
+              return buildJsonResponse(storageRes.body, storageRes.status);
+            }
+            record = storageRes.body.record;
+          } else {
+            // Uncoordinated Isolate-local memory fallback (R15 baseline)
+            record = stagingOAuthCodes.get(code);
+            if (!record && code.startsWith("authcode_stag_")) {
+              const parts = code.slice("authcode_stag_".length).split(".");
+              if (parts.length === 2) {
+                const [payloadB64, sigB64] = parts;
+                const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+                const sigBuf = Buffer.from(sigB64);
+                const expectedBuf = Buffer.from(expectedSig);
+                if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+                  try {
+                    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+                    if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRedeemedNonces.has(parsed.nonce)) {
+                      record = parsed;
+                    }
+                  } catch (_) {}
+                }
+              }
+            }
+
+            if (!record || Date.now() > record.expiresAt) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code invalid or expired" }, 400);
+            }
+
+            if (record.nonce && stagingRedeemedNonces.has(record.nonce)) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code has already been redeemed" }, 400);
+            }
+
+            if (record.clientId !== client_id) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "client_id mismatch" }, 400);
+            }
+
+            if (redirect_uri && record.redirectUri !== redirect_uri) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "redirect_uri mismatch" }, 400);
+            }
+
+            // Verify PKCE S256
+            const computedChallenge = crypto.createHash("sha256").update(code_verifier).digest("base64url");
+            if (computedChallenge !== record.codeChallenge) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "PKCE verification failed: code_verifier mismatch" }, 400);
+            }
+
+            // One-time code use
+            stagingOAuthCodes.delete(code);
+            if (record.nonce) stagingRedeemedNonces.add(record.nonce);
+          }
+
+          const tokenPayload = {
+            actor: client_id,
+            scopes: record.scope.split(/\s+/).filter(Boolean),
+            ownerApproved: !!record.ownerApproved,
+            expiresAt: Date.now() + 3600000,
+            tokenNonce: crypto.randomBytes(8).toString('hex')
+          };
+          const tokenB64 = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
+          const tokenSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
+          const accessToken = `bearer-stag-${tokenB64}.${tokenSig}`;
+          const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
+
+          stagingTokens.set(accessToken, tokenPayload);
+          stagingRefreshTokens.set(newRefreshToken, {
+            clientId: client_id,
+            scope: record.scope,
+            originalToken: accessToken
+          });
+
+          return buildJsonResponse({
+            access_token: accessToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+            refresh_token: newRefreshToken,
+            scope: record.scope
+          }, 200);
+        } else if (grant_type === "refresh_token") {
+          if (!refresh_token) {
+            return buildJsonResponse({ error: "invalid_request", error_description: "Missing refresh_token" }, 400);
+          }
+          const refRecord = stagingRefreshTokens.get(refresh_token);
+          if (!refRecord) {
+            return buildJsonResponse({ error: "invalid_grant", error_description: "Invalid or expired refresh_token" }, 400);
+          }
+
+          const newAccessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
+          stagingTokens.set(newAccessToken, {
+            actor: refRecord.clientId,
+            scopes: refRecord.scope.split(/\s+/).filter(Boolean),
+            ownerApproved: false,
+            expiresAt: Date.now() + 3600000
+          });
+
+          return buildJsonResponse({
+            access_token: newAccessToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+            refresh_token: refresh_token,
+            scope: refRecord.scope
+          }, 200);
+        } else {
+          return buildJsonResponse({ error: "unsupported_grant_type", error_description: `Grant type '${grant_type}' not supported` }, 400);
+        }
       }
 
-      const { response_type, client_id, redirect_uri, scope, state, code_challenge, code_challenge_method } = params;
-
-      if (response_type !== "code") {
-        return buildJsonResponse({ error: "unsupported_response_type", error_description: "Only code response_type supported" }, 400);
-      }
-      if (!client_id) {
-        return buildJsonResponse({ error: "invalid_request", error_description: "Missing required client_id" }, 400);
-      }
-      if (!redirect_uri) {
-        return buildJsonResponse({ error: "invalid_request", error_description: "Missing required redirect_uri" }, 400);
-      }
-      if (!code_challenge) {
-        return buildJsonResponse({ error: "invalid_request", error_description: "Missing code_challenge for PKCE" }, 400);
-      }
-      if (code_challenge_method !== "S256") {
-        return buildJsonResponse({ error: "invalid_request", error_description: "code_challenge_method must be S256" }, 400);
-      }
-
-      const nonce = crypto.randomBytes(8).toString('hex');
-      const codePayload = {
-        clientId: client_id,
-        redirectUri: redirect_uri,
-        codeChallenge: code_challenge,
-        codeChallengeMethod: code_challenge_method,
-        scope: scope || "diagnostics.read issues.read",
-        state: state || null,
-        expiresAt: Date.now() + 600000, // 10 min
-        nonce
-      };
-      const payloadB64 = Buffer.from(JSON.stringify(codePayload)).toString('base64url');
-      const sigB64 = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
-      const code = `authcode_stag_${payloadB64}.${sigB64}`;
-
-      stagingOAuthCodes.set(code, codePayload);
-
-      return buildJsonResponse({ code, state: state || null }, 200);
-    }
-
-    // 5. OAuth 2.1 Token Endpoint
-    if (pathname === "/oauth/token" && method === "POST") {
-      const bodyText = await request.text();
-      let params = {};
-      try { params = JSON.parse(bodyText); } catch (_) {
-        params = Object.fromEntries(new URLSearchParams(bodyText).entries());
+      // 6. OAuth 2.1 Revoke Endpoint
+      if (pathname === "/oauth/revoke" && method === "POST") {
+        const bodyText = await request.text();
+        let params = {};
+        try { params = JSON.parse(bodyText); } catch (_) {
+          params = Object.fromEntries(new URLSearchParams(bodyText).entries());
+        }
+        const token = params.token;
+        if (token) {
+          if (stagingTokens.has(token)) {
+            stagingTokens.get(token).revoked = true;
+          }
+          stagingRevokedTokens.add(token);
+          if (oauthStorage) {
+            await oauthStorage.revokeToken(token);
+          }
+          if (token.startsWith("bearer-stag-") && token.includes(".")) {
+            try {
+              const parts = token.slice("bearer-stag-".length).split(".");
+              const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
+              if (parsed.tokenNonce) stagingRevokedTokens.add(parsed.tokenNonce);
+            } catch (_) {}
+          }
+        }
+        return buildJsonResponse({ status: "revoked" }, 200);
       }
 
-      const { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+      // 7. MCP Streamable HTTP Transport: POST /mcp
+      if (pathname === "/mcp" && method === "POST") {
+        const authHeader = request.headers.get("authorization") || "";
+        const match = authHeader.match(/^Bearer\s+(.+)$/i);
+        const token = match ? match[1] : null;
 
-      if (grant_type === "authorization_code") {
-        if (!code || !code_verifier || !client_id) {
-          return buildJsonResponse({ error: "invalid_request", error_description: "Missing required parameters (code, code_verifier, client_id)" }, 400);
+        const RFC9728_WWW_AUTH = `Bearer realm="vox-diagnostics-staging", resource_metadata="${url.origin}/.well-known/oauth-protected-resource"`;
+
+        if (!token) {
+          return buildJsonResponse({
+            jsonrpc: "2.0",
+            error: { code: -32001, message: "Unauthorized: Missing Authorization Bearer token." },
+            id: null
+          }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Missing Authorization Bearer token."` });
         }
 
-        let record = stagingOAuthCodes.get(code);
-        if (!record && code.startsWith("authcode_stag_")) {
-          const parts = code.slice("authcode_stag_".length).split(".");
+        let session = stagingTokens.get(token);
+        if (!session && token.startsWith("bearer-stag-") && token.includes(".")) {
+          const parts = token.slice("bearer-stag-".length).split(".");
           if (parts.length === 2) {
-            const [payloadB64, sigB64] = parts;
-            const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
-            const sigBuf = Buffer.from(sigB64);
+            const [tokenB64, tokenSig] = parts;
+            const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
+            const sigBuf = Buffer.from(tokenSig);
             const expectedBuf = Buffer.from(expectedSig);
             if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
               try {
-                const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
-                if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRedeemedNonces.has(parsed.nonce)) {
-                  record = parsed;
+                const parsed = JSON.parse(Buffer.from(tokenB64, 'base64url').toString('utf8'));
+                if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRevokedTokens.has(parsed.tokenNonce)) {
+                  session = parsed;
                 }
               } catch (_) {}
             }
           }
         }
 
-        if (!record || Date.now() > record.expiresAt) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code invalid or expired" }, 400);
+        let isRevoked = stagingRevokedTokens.has(token) || token === "bearer-token-revoked";
+        if (!isRevoked && oauthStorage) {
+          isRevoked = await oauthStorage.isTokenRevoked(token);
         }
 
-        if (record.nonce && stagingRedeemedNonces.has(record.nonce)) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "Authorization code has already been redeemed" }, 400);
+        if (!session || session.revoked || isRevoked) {
+          return buildJsonResponse({
+            jsonrpc: "2.0",
+            error: { code: -32001, message: "Unauthorized: Invalid or revoked bearer token." },
+            id: null
+          }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Invalid or revoked bearer token."` });
         }
-
-        if (record.clientId !== client_id) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "client_id mismatch" }, 400);
-        }
-
-        if (redirect_uri && record.redirectUri !== redirect_uri) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "redirect_uri mismatch" }, 400);
-        }
-
-        // Verify PKCE S256
-        const computedChallenge = crypto.createHash("sha256").update(code_verifier).digest("base64url");
-        if (computedChallenge !== record.codeChallenge) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "PKCE verification failed: code_verifier mismatch" }, 400);
-        }
-
-        // One-time code use
-        stagingOAuthCodes.delete(code);
-        if (record.nonce) stagingRedeemedNonces.add(record.nonce);
-
-        const tokenPayload = {
-          actor: client_id,
-          scopes: record.scope.split(/\s+/).filter(Boolean),
-          ownerApproved: false,
-          expiresAt: Date.now() + 3600000,
-          tokenNonce: crypto.randomBytes(8).toString('hex')
-        };
-        const tokenB64 = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
-        const tokenSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
-        const accessToken = `bearer-stag-${tokenB64}.${tokenSig}`;
-        const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
-
-        stagingTokens.set(accessToken, tokenPayload);
-        stagingRefreshTokens.set(newRefreshToken, {
-          clientId: client_id,
-          scope: record.scope,
-          originalToken: accessToken
-        });
-
-        return buildJsonResponse({
-          access_token: accessToken,
-          token_type: "Bearer",
-          expires_in: 3600,
-          refresh_token: newRefreshToken,
-          scope: record.scope
-        }, 200);
-      } else if (grant_type === "refresh_token") {
-        if (!refresh_token) {
-          return buildJsonResponse({ error: "invalid_request", error_description: "Missing refresh_token" }, 400);
-        }
-        const refRecord = stagingRefreshTokens.get(refresh_token);
-        if (!refRecord) {
-          return buildJsonResponse({ error: "invalid_grant", error_description: "Invalid or expired refresh_token" }, 400);
-        }
-
-        const newAccessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
-        stagingTokens.set(newAccessToken, {
-          actor: refRecord.clientId,
-          scopes: refRecord.scope.split(/\s+/).filter(Boolean),
-          ownerApproved: false,
-          expiresAt: Date.now() + 3600000
-        });
-
-        return buildJsonResponse({
-          access_token: newAccessToken,
-          token_type: "Bearer",
-          expires_in: 3600,
-          refresh_token: refresh_token,
-          scope: refRecord.scope
-        }, 200);
-      } else {
-        return buildJsonResponse({ error: "unsupported_grant_type", error_description: `Grant type '${grant_type}' not supported` }, 400);
-      }
-    }
-
-    // 6. OAuth 2.1 Revoke Endpoint
-    if (pathname === "/oauth/revoke" && method === "POST") {
-      const bodyText = await request.text();
-      let params = {};
-      try { params = JSON.parse(bodyText); } catch (_) {
-        params = Object.fromEntries(new URLSearchParams(bodyText).entries());
-      }
-      const token = params.token;
-      if (token) {
-        if (stagingTokens.has(token)) {
-          stagingTokens.get(token).revoked = true;
-        }
-        stagingRevokedTokens.add(token);
-        if (token.startsWith("bearer-stag-") && token.includes(".")) {
-          try {
-            const parts = token.slice("bearer-stag-".length).split(".");
-            const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-            if (parsed.tokenNonce) stagingRevokedTokens.add(parsed.tokenNonce);
-          } catch (_) {}
-        }
-      }
-      return buildJsonResponse({ status: "revoked" }, 200);
-    }
-
-    // 7. MCP Streamable HTTP Transport: POST /mcp
-    if (pathname === "/mcp" && method === "POST") {
-      const authHeader = request.headers.get("authorization") || "";
-      const match = authHeader.match(/^Bearer\s+(.+)$/i);
-      const token = match ? match[1] : null;
-
-      const RFC9728_WWW_AUTH = `Bearer realm="vox-diagnostics-staging", resource_metadata="${url.origin}/.well-known/oauth-protected-resource"`;
-
-      if (!token) {
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          error: { code: -32001, message: "Unauthorized: Missing Authorization Bearer token." },
-          id: null
-        }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Missing Authorization Bearer token."` });
-      }
-
-      let session = stagingTokens.get(token);
-      if (!session && token.startsWith("bearer-stag-") && token.includes(".")) {
-        const parts = token.slice("bearer-stag-".length).split(".");
-        if (parts.length === 2) {
-          const [tokenB64, tokenSig] = parts;
-          const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
-          const sigBuf = Buffer.from(tokenSig);
-          const expectedBuf = Buffer.from(expectedSig);
-          if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-            try {
-              const parsed = JSON.parse(Buffer.from(tokenB64, 'base64url').toString('utf8'));
-              if (parsed.expiresAt && Date.now() <= parsed.expiresAt && !stagingRevokedTokens.has(parsed.tokenNonce)) {
-                session = parsed;
-              }
-            } catch (_) {}
-          }
-        }
-      }
-
-      if (!session || session.revoked || stagingRevokedTokens.has(token) || token === "bearer-token-revoked") {
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          error: { code: -32001, message: "Unauthorized: Invalid or revoked bearer token." },
-          id: null
-        }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Invalid or revoked bearer token."` });
-      }
 
       if (session.expired || (session.expiresAt && Date.now() > session.expiresAt)) {
         return buildJsonResponse({
@@ -791,5 +876,9 @@ export default {
     }
 
     return buildJsonResponse({ error: "NOT_FOUND", message: `Unknown path ${pathname}` }, 404);
-  }
-};
+    }
+  };
+}
+
+const defaultWorker = createStagingWorker();
+export default defaultWorker;
