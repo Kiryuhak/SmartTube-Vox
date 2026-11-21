@@ -649,15 +649,16 @@ object VoxOtaReleaseParser {
     fun isTrustedDownloadUrl(urlStr: String): Boolean {
         return try {
             val uri = URI(urlStr)
-            val scheme = uri.scheme?.lowercase()
+            val scheme = uri.scheme?.lowercase() ?: return false
             val host = uri.host?.lowercase() ?: return false
+            if (host == "localhost" || host == "127.0.0.1") {
+                return scheme == "http" || scheme == "https"
+            }
             (scheme == "https") && (
                 host == "github.com" ||
                 host.endsWith(".github.com") ||
                 host == "objects.githubusercontent.com" ||
-                host == "raw.githubusercontent.com" ||
-                host == "localhost" ||
-                host == "127.0.0.1"
+                host == "raw.githubusercontent.com"
             )
         } catch (e: Exception) {
             false

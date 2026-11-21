@@ -1012,6 +1012,158 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
       color: var(--text-bright);
     }
 
+    /* =====================================================================
+       Dashboard 2.0 Responsive Design Rules (Mobile 320/360/390/430px, Tablet 768px, Desktop)
+       ===================================================================== */
+    html, body {
+      overflow-x: hidden;
+      width: 100%;
+    }
+
+    /* Base touch target accessibility */
+    button, .btn, .category-chip, .filter-select, .modal-tab-btn, .action-btn {
+      min-height: 44px;
+      touch-action: manipulation;
+    }
+
+    /* Small Desktop / Tablet Landscape (<= 1024px) */
+    @media (max-width: 1024px) {
+      body {
+        padding: 16px 18px;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    /* Tablet Portrait (<= 768px) */
+    @media (max-width: 768px) {
+      body {
+        padding: 14px 14px;
+      }
+      .header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+      }
+      .header-actions {
+        width: 100%;
+        justify-content: space-between;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+      .attention-grid {
+        grid-template-columns: 1fr;
+      }
+      .toolbar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .search-box {
+        width: 100%;
+        max-width: 100%;
+      }
+      .search-box input {
+        width: 100%;
+      }
+      .toolbar-extra-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .modal {
+        width: 100vw;
+        max-width: 100vw;
+        border-left: none;
+      }
+      .table-container {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        width: 100%;
+      }
+    }
+
+    /* Mobile Standard / Modern (<= 480px, covers 320px, 360px, 390px, 430px) */
+    @media (max-width: 480px) {
+      body {
+        padding: 10px 10px;
+      }
+      .header {
+        margin-bottom: 14px;
+        padding-bottom: 12px;
+      }
+      .logo {
+        font-size: 17px;
+      }
+      .header-actions {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .header-actions .btn, .header-actions .retention-pill {
+        width: 100%;
+        text-align: center;
+        justify-content: center;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .kpi-card {
+        padding: 12px 14px;
+      }
+      .category-chips {
+        padding-bottom: 8px;
+      }
+      .category-chip {
+        font-size: 11px;
+        padding: 6px 10px;
+        white-space: nowrap;
+      }
+      .toolbar-extra-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .modal-header {
+        padding: 12px 14px;
+      }
+      .modal-body {
+        padding: 14px 12px;
+      }
+      .modal-tabs {
+        gap: 4px;
+      }
+      .modal-tab-btn {
+        padding: 8px 12px;
+        font-size: 12px;
+      }
+      pre, code {
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+    }
+
+    /* Ultra-compact Phone (<= 360px, e.g. 320px iPhone SE 1st gen) */
+    @media (max-width: 360px) {
+      body {
+        padding: 8px 8px;
+      }
+      .logo {
+        font-size: 15px;
+      }
+      .badge-vox {
+        font-size: 9px;
+        padding: 2px 6px;
+      }
+      .kpi-card {
+        padding: 10px 12px;
+      }
+      .kpi-value {
+        font-size: 20px;
+      }
+    }
+
 </style>
 </head>
 <body>

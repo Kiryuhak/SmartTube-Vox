@@ -964,6 +964,15 @@ class VoxOtaUpdateManager(private val context: Context) {
         var redirectCount = 0
 
         while (redirectCount < MAX_REDIRECTS) {
+            if (!VoxOtaReleaseParser.isTrustedDownloadUrl(currentUrl)) {
+                throw VoxOtaException(
+                    code = VoxOtaErrorCode.INVALID_METADATA,
+                    message = "Untrusted download URL or redirect target: ${sanitizeUrl(currentUrl)}",
+                    stage = VoxOtaStage.CONNECT,
+                    httpStatus = null,
+                    isRetryable = false
+                )
+            }
             val url = URL(currentUrl)
             val conn = url.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
@@ -985,7 +994,12 @@ class VoxOtaUpdateManager(private val context: Context) {
                         isRetryable = false
                     )
                 }
-                currentUrl = location
+                val resolvedLocation = if (location.startsWith("http://") || location.startsWith("https://")) {
+                    location
+                } else {
+                    URL(url, location).toString()
+                }
+                currentUrl = resolvedLocation
                 redirectCount++
             } else {
                 return conn
