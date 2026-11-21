@@ -1,0 +1,40 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vox-diagnostics-staging-r17-local",
+  "main": "src/staging_worker.mjs",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OAUTH_STORAGE",
+        "class_name": "StagingOAuthDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "StagingOAuthDurableObject"
+      ]
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "staging_local_do",
+    "READ_ONLY_MODE": "true",
+    "OWNER_GATE_B_STATUS": "PREPARED_NOT_DEPLOYED",
+    "WRITE_GATE_ENFORCED": "true",
+    "ALLOW_PRODUCTION_MUTATION": "false",
+    "NO_PROD_D1": "true",
+    "NO_PROD_KV": "true",
+    "NO_PROD_R2": "true",
+    "NO_PROD_WORKER_ROUTES": "true",
+    "SYNTHETIC_ONLY": "true"
+  },
+  "observability": {
+    "enabled": false
+  }
+}

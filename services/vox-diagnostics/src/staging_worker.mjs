@@ -17,6 +17,94 @@
 import crypto from 'node:crypto';
 import { sanitizePii, DEFAULT_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } from './mcp_http_server.mjs';
 import { MCP_TOOLS_DEFINITIONS } from './mcp_server.mjs';
+import { StagingOAuthDurableObject } from './oauth_durable_object.mjs';
+
+export { StagingOAuthDurableObject };
+
+/**
+ * Resolves Durable Object coordinator stub from environment bindings or custom instance.
+ */
+export function resolveOAuthStorage(env) {
+  if (!env) return null;
+  if (env.OAUTH_STORAGE) {
+    if (typeof env.OAUTH_STORAGE.idFromName === 'function') {
+      const id = env.OAUTH_STORAGE.idFromName("global_staging_oauth_coordinator");
+      return env.OAUTH_STORAGE.get(id);
+    }
+    return env.OAUTH_STORAGE;
+  }
+  return null;
+}
+
+export async function doStoreCode(oauthStorage, code, record) {
+  if (!oauthStorage) return { ok: true };
+  if (typeof oauthStorage.storeCode === 'function') {
+    return await oauthStorage.storeCode(code, record);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/store", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, record })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `DO_STORE_FAILED_${res.status}`);
+    }
+    return await res.json();
+  }
+  return { ok: true };
+}
+
+export async function doRedeemCode(oauthStorage, params) {
+  if (!oauthStorage) throw new Error("NO_OAUTH_STORAGE_BOUND");
+  if (typeof oauthStorage.redeemCode === 'function') {
+    return await oauthStorage.redeemCode(params);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/redeem", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params)
+    });
+    const body = await res.json().catch(() => ({ error: "server_error" }));
+    return { status: res.status, body };
+  }
+  throw new Error("UNSUPPORTED_DO_INTERFACE");
+}
+
+export async function doRevokeToken(oauthStorage, token) {
+  if (!oauthStorage) return { ok: true };
+  if (typeof oauthStorage.revokeToken === 'function') {
+    return await oauthStorage.revokeToken(token);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token })
+    });
+    return await res.json().catch(() => ({ ok: false }));
+  }
+  return { ok: true };
+}
+
+export async function doIsTokenRevoked(oauthStorage, token) {
+  if (!oauthStorage) return false;
+  if (typeof oauthStorage.isTokenRevoked === 'function') {
+    return await oauthStorage.isTokenRevoked(token);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/is_revoked", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token })
+    });
+    const data = await res.json().catch(() => ({ revoked: false }));
+    return !!data.revoked;
+  }
+  return false;
+}
 
 // Synthetic Staging Fixture Data (Zero production PII, zero production database)
 export const STAGING_SYNTHETIC_DIAGNOSTICS = [
@@ -161,7 +249,7 @@ export function createStagingWorker(defaultEnv = {}) {
     async fetch(request, env = {}, ctx) {
       const effectiveEnv = { ...defaultEnv, ...env };
       const STAGING_HMAC_SECRET = effectiveEnv.STAGING_HMAC_SECRET || "vox-staging-ephemeral-hmac-key-2026";
-      const oauthStorage = effectiveEnv.OAUTH_STORAGE || null;
+      const oauthStorage = resolveOAuthStorage(effectiveEnv);
 
       const url = new URL(request.url);
       const pathname = url.pathname;
@@ -341,7 +429,14 @@ export function createStagingWorker(defaultEnv = {}) {
 
         stagingOAuthCodes.set(code, codePayload);
         if (oauthStorage) {
-          await oauthStorage.storeCode(code, codePayload);
+          try {
+            await doStoreCode(oauthStorage, code, codePayload);
+          } catch (err) {
+            return buildJsonResponse({
+              error: "server_error",
+              error_description: `Failed to store authorization code in DO storage: ${err.message}`
+            }, 500);
+          }
         }
 
         return buildJsonResponse({ code, state: state || null }, 200);
@@ -366,18 +461,32 @@ export function createStagingWorker(defaultEnv = {}) {
 
           // If strongly coordinated Durable Object storage is configured (Option B2):
           if (oauthStorage) {
-            const storageRes = await oauthStorage.redeemCode({
-              code,
-              codeVerifier: code_verifier,
-              clientId: client_id,
-              redirectUri: redirect_uri,
-              hmacSecret: STAGING_HMAC_SECRET
-            });
+            let storageRes;
+            try {
+              storageRes = await doRedeemCode(oauthStorage, {
+                code,
+                codeVerifier: code_verifier,
+                clientId: client_id,
+                redirectUri: redirect_uri,
+                hmacSecret: STAGING_HMAC_SECRET
+              });
+            } catch (err) {
+              // Fail closed: do NOT fallback to in-memory HMAC! (LR14)
+              return buildJsonResponse({
+                error: "server_error",
+                error_description: `Durable Object storage coordinator failure (fail-closed enforced by LR14): ${err.message}`
+              }, 500);
+            }
 
             if (storageRes.status !== 200) {
               return buildJsonResponse(storageRes.body, storageRes.status);
             }
             record = storageRes.body.record;
+          } else if (effectiveEnv.REQUIRE_DO_STORAGE === true || effectiveEnv.REQUIRE_DO_STORAGE === "true") {
+            return buildJsonResponse({
+              error: "server_error",
+              error_description: "Durable Object storage required but not bound (fail-closed enforced by LR14)"
+            }, 500);
           } else {
             // Uncoordinated Isolate-local memory fallback (R15 baseline)
             record = stagingOAuthCodes.get(code);
@@ -495,7 +604,11 @@ export function createStagingWorker(defaultEnv = {}) {
           }
           stagingRevokedTokens.add(token);
           if (oauthStorage) {
-            await oauthStorage.revokeToken(token);
+            try {
+              await doRevokeToken(oauthStorage, token);
+            } catch (err) {
+              return buildJsonResponse({ error: "server_error", error_description: `Failed to revoke token in DO storage: ${err.message}` }, 500);
+            }
           }
           if (token.startsWith("bearer-stag-") && token.includes(".")) {
             try {
@@ -508,8 +621,8 @@ export function createStagingWorker(defaultEnv = {}) {
         return buildJsonResponse({ status: "revoked" }, 200);
       }
 
-      // 7. MCP Streamable HTTP Transport: POST /mcp
-      if (pathname === "/mcp" && method === "POST") {
+      // 7. MCP Streamable HTTP & SSE Messages Transport: POST /mcp or POST /messages
+      if ((pathname === "/mcp" || pathname === "/messages") && method === "POST") {
         const authHeader = request.headers.get("authorization") || "";
         const match = authHeader.match(/^Bearer\s+(.+)$/i);
         const token = match ? match[1] : null;
@@ -545,7 +658,15 @@ export function createStagingWorker(defaultEnv = {}) {
 
         let isRevoked = stagingRevokedTokens.has(token) || token === "bearer-token-revoked";
         if (!isRevoked && oauthStorage) {
-          isRevoked = await oauthStorage.isTokenRevoked(token);
+          try {
+            isRevoked = await doIsTokenRevoked(oauthStorage, token);
+          } catch (err) {
+            return buildJsonResponse({
+              jsonrpc: "2.0",
+              error: { code: -32000, message: `Storage verification failed (fail-closed): ${err.message}` },
+              id: null
+            }, 500);
+          }
         }
 
         if (!session || session.revoked || isRevoked) {
@@ -564,7 +685,8 @@ export function createStagingWorker(defaultEnv = {}) {
         }, 401, { "WWW-Authenticate": `${RFC9728_WWW_AUTH}, error="invalid_token", error_description="Bearer token has expired."` });
       }
 
-      const rawProtocol = request.headers.get("mcp-protocol-version") || DEFAULT_PROTOCOL_VERSION;
+      const rawProtocolHeader = request.headers.get("mcp-protocol-version") || DEFAULT_PROTOCOL_VERSION;
+      const rawProtocol = rawProtocolHeader.split(",")[0].trim();
       if (rawProtocol === "2024-11-05") {
         return buildJsonResponse({
           jsonrpc: "2.0",
@@ -623,11 +745,16 @@ export function createStagingWorker(defaultEnv = {}) {
 
       // Method: initialize (for stateful versions)
       if (rpcMethod === "initialize") {
+        const clientVersion = rpcParams.protocolVersion || rawProtocol;
+        const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(clientVersion)
+          ? clientVersion
+          : rawProtocol;
+
         return buildJsonResponse({
           jsonrpc: "2.0",
           id: rpcId,
           result: {
-            protocolVersion: rawProtocol,
+            protocolVersion: negotiatedVersion,
             serverInfo: {
               name: "vox-diagnostics-staging-worker",
               version: "12.0.0-staging.1",
@@ -636,7 +763,12 @@ export function createStagingWorker(defaultEnv = {}) {
             },
             capabilities: { tools: { listChanged: false } }
           }
-        }, 200, { "MCP-Protocol-Version": rawProtocol });
+        }, 200, { "MCP-Protocol-Version": negotiatedVersion });
+      }
+
+      // Method: notifications/initialized (Streamable HTTP 202 response)
+      if (rpcMethod === "notifications/initialized") {
+        return new Response(null, { status: 202, headers: { "MCP-Protocol-Version": rawProtocol } });
       }
 
       // Method: tools/list (Read-Only tools ONLY: diagnostics and issues queries)
