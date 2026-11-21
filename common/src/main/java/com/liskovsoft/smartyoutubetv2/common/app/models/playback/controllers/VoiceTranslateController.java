@@ -110,6 +110,7 @@ public class VoiceTranslateController extends BasePlayerController {
     private FormatItem mRestorableDubFormat;
     private String mTrackSwitchVideoId;
     private boolean mUserManuallyChangedTrack;
+    private int mDubToOriginalSwitchCount = 0;
 
     private VotData mVotData;
     private com.liskovsoft.smartyoutubetv2.common.vox.language.VoxVideoLanguagePipeline mLanguagePipeline;
@@ -726,6 +727,7 @@ public class VoiceTranslateController extends BasePlayerController {
         }
 
         Log.d(TAG, "VOT reset reason: new video (%s)", item != null ? item.videoId : "null");
+        mDubToOriginalSwitchCount = 0;
         mIsMainPlayerBuffering = false;
         mOverlayProgress.reset();
         mTranslationSessionId++;
@@ -1128,6 +1130,11 @@ public class VoiceTranslateController extends BasePlayerController {
     }
 
     private void switchToOriginalAndStartVot(FormatItem currentDub, FormatItem original) {
+        if (mDubToOriginalSwitchCount >= 1) {
+            Log.w(TAG, "VOT: format switch limit reached for this session (bounded recovery guard), suppressing repeated format switch");
+            return;
+        }
+        mDubToOriginalSwitchCount++;
         String videoId = getPlayer() != null && getPlayer().getVideo() != null ? getPlayer().getVideo().videoId : null;
         mUserExplicitlySelectedOriginal = false;
         mTranslationRequestedByUser = true;
@@ -1174,6 +1181,11 @@ public class VoiceTranslateController extends BasePlayerController {
                         resetTrackSwitch();
                         return;
                     }
+                    if (mDubToOriginalSwitchCount >= 1) {
+                        Log.w(TAG, "VOT: format switch limit reached for this session (bounded recovery guard), suppressing repeated dialog switch");
+                        return;
+                    }
+                    mDubToOriginalSwitchCount++;
                     mUserExplicitlySelectedOriginal = false;
                     mTranslationRequestedByUser = true;
                     mRestorableDubFormat = currentDub;
@@ -1228,6 +1240,13 @@ public class VoiceTranslateController extends BasePlayerController {
     }
 
     private void restorePreviousDubTrack() {
+        if (mState == STATE_ACTIVE || mState == STATE_PENDING || mUserArmed) {
+            Log.i(TAG, "VOT: suppressing dub track restore because translation is active/pending/armed");
+            mRestorableDubFormat = null;
+            mPendingOriginalFormat = null;
+            mSavedAudioFormat = null;
+            return;
+        }
         if (!mUserManuallyChangedTrack && mRestorableDubFormat != null && getPlayer() != null) {
             Log.i(TAG, "VOT manual: restoring previous audio track");
             mTrackSwitchState = TrackSwitchState.RESTORING_PREVIOUS_TRACK;
@@ -2625,6 +2644,13 @@ public class VoiceTranslateController extends BasePlayerController {
     }
 
     private void restoreSavedAudioFormat() {
+        if (mState == STATE_ACTIVE || mState == STATE_PENDING || mUserArmed) {
+            Log.i(TAG, "VOT: suppressing saved audio format restore because translation is active/pending/armed");
+            mRestorableDubFormat = null;
+            mPendingOriginalFormat = null;
+            mSavedAudioFormat = null;
+            return;
+        }
         if (!mUserManuallyChangedTrack && mRestorableDubFormat != null && getPlayer() != null) {
             Log.d(TAG, "VOT manual: restoring previous audio track");
             mTrackSwitchState = TrackSwitchState.RESTORING_PREVIOUS_TRACK;
