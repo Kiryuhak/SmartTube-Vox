@@ -170,6 +170,13 @@ public class ChannelUploadsPresenter extends BasePresenter<ChannelUploadsView> i
 
         disposeActions();
 
+        if (item.hasPlaylist() && item.videoId == null) {
+            String browseKey = item.getReloadPageKey() != null ? item.getReloadPageKey() :
+                    (item.playlistId != null && item.playlistId.startsWith("VL") ? item.playlistId : "VL" + item.playlistId);
+            item.reloadPageKey = browseKey;
+            return getContentService().getGroupObserve(browseKey);
+        }
+
         return item.hasNestedItems() || item.isChannel() ?
                getContentService().getGroupObserve(item.mediaItem != null ? item.mediaItem : SimpleMediaItem.from(item)) :
                item.hasReloadPageKey() ?
