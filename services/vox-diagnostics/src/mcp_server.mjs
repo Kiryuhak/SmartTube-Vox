@@ -77,6 +77,33 @@ const MOCK_ISSUES = [
     history: [
       { from: "NEW", to: "IN_PROGRESS", actor: "antigravity", timestamp: "2026-11-21T07:45:00Z", reason: "Pilot coverage 7/172 files active" }
     ]
+  },
+  {
+    id: "ISSUE-124",
+    title: "Account Retention & Settings Persistence across OTA",
+    status: "BLOCKED_OWNER_GATE",
+    component: "Account Retention",
+    priority: "P0",
+    revision: 1,
+    evidenceRefs: ["r5_account_retention_spec.md"],
+    history: [
+      { from: "NEW", to: "BLOCKED_OWNER_GATE", actor: "lead-engineer", timestamp: "2026-11-20T19:00:00Z", reason: "Blocked pending explicit isolated scratch AVD owner gate" }
+    ],
+    comments: []
+  },
+  {
+    id: "ISSUE-125",
+    title: "Dashboard 2.0 Responsive & ChatGPT MCP Transport",
+    status: "FIXED_PENDING_VERIFICATION",
+    component: "Dashboard",
+    priority: "P1",
+    revision: 2,
+    evidenceRefs: ["dashboard_r12_viewport_matrix.json", "mcp_r12_protocol_version_matrix.json"],
+    history: [
+      { from: "NEW", to: "IN_PROGRESS", actor: "antigravity", timestamp: "2026-11-21T08:00:00Z", reason: "Visual QA across 8 viewports and Streamable HTTP upgrade in progress" },
+      { from: "IN_PROGRESS", to: "FIXED_PENDING_VERIFICATION", actor: "antigravity", timestamp: "2026-11-21T08:45:00Z", reason: "Streamable HTTP 2026-07-28 & 8 viewports verified locally" }
+    ],
+    comments: []
   }
 ];
 

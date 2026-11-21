@@ -43,7 +43,7 @@ test('MCP Connector: Read-only issues listing and state machine proposal dry-run
 
   // List issues
   const resIssues = server.handleToolCall('vox_list_issues', {});
-  assert.equal(resIssues.total, 3);
+  assert.equal(resIssues.total, 5);
 
   // Get single issue
   const resIssue = server.handleToolCall('vox_get_issue', { id: 'ISSUE-121' });

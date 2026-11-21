@@ -1081,6 +1081,20 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
         -webkit-overflow-scrolling: touch;
         width: 100%;
       }
+      .nav-tabs {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 4px;
+      }
+      .nav-tabs::-webkit-scrollbar {
+        display: none;
+      }
+      .nav-tab {
+        white-space: nowrap;
+        padding: 8px 14px;
+        font-size: 13px;
+      }
     }
 
     /* Mobile Standard / Modern (<= 480px, covers 320px, 360px, 390px, 430px) */
