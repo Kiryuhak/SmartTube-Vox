@@ -36,6 +36,7 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
     this.revokedTokens = new Set();
     this.tokens = new Map();
     this.refreshTokens = new Map();
+    this.pendingAuths = new Map();
     this.failClosedMode = false; // For failure injection (LR14)
   }
 
@@ -531,6 +532,54 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
   }
 
   /**
+   * Atomically store a pending OAuth authorization transaction (e.g. before GitHub OAuth redirect).
+   * @param {string} state
+   * @param {object} record
+   */
+  async storePendingAuth(state, record) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+    this.pendingAuths.set(state, record);
+    if (this.storage) {
+      try {
+        await this.storage.put("pending:" + state, record);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_PUT_FAILED: ${err.message}`);
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Atomically retrieve and delete a pending OAuth authorization transaction (single-use anti-replay).
+   * @param {string} state
+   * @returns {Promise<object|null>}
+   */
+  async consumePendingAuth(state) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+    let record = this.pendingAuths.get(state);
+    if (!record && this.storage) {
+      try {
+        record = await this.storage.get("pending:" + state);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_GET_FAILED: ${err.message}`);
+      }
+    }
+    if (record) {
+      this.pendingAuths.delete(state);
+      if (this.storage) {
+        try {
+          await this.storage.delete("pending:" + state);
+        } catch (_) {}
+      }
+    }
+    return record || null;
+  }
+
+  /**
    * HTTP Dispatch handler for Durable Object (invocable via stub.fetch(request)).
    * @param {Request} request
    * @returns {Promise<Response>}
@@ -589,6 +638,24 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
         const body = await request.json();
         const revoked = await this.isTokenRevoked(body.token);
         return new Response(JSON.stringify({ revoked }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/store_pending" && request.method === "POST") {
+        const body = await request.json();
+        const res = await this.storePendingAuth(body.state, body.record);
+        return new Response(JSON.stringify(res), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/consume_pending" && request.method === "POST") {
+        const body = await request.json();
+        const record = await this.consumePendingAuth(body.state);
+        return new Response(JSON.stringify({ record }), {
           status: 200,
           headers: { "Content-Type": "application/json" }
         });

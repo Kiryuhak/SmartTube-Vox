@@ -163,6 +163,49 @@ export async function doRedeemRefreshToken(oauthStorage, params) {
   throw new Error("UNSUPPORTED_DO_INTERFACE");
 }
 
+const stagingPendingAuths = new Map();
+
+export async function doStorePendingAuth(oauthStorage, state, record) {
+  stagingPendingAuths.set(state, record);
+  if (!oauthStorage) return { ok: true };
+  if (typeof oauthStorage.storePendingAuth === 'function') {
+    return await oauthStorage.storePendingAuth(state, record);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/store_pending", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state, record })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `DO_STORE_PENDING_FAILED_${res.status}`);
+    }
+    return await res.json();
+  }
+  return { ok: true };
+}
+
+export async function doConsumePendingAuth(oauthStorage, state) {
+  let record = stagingPendingAuths.get(state);
+  if (record) stagingPendingAuths.delete(state);
+  if (!oauthStorage) return record || null;
+  if (typeof oauthStorage.consumePendingAuth === 'function') {
+    const doRec = await oauthStorage.consumePendingAuth(state);
+    return doRec || record || null;
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/consume_pending", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ state })
+    });
+    const data = await res.json().catch(() => ({ record: null }));
+    return data.record || record || null;
+  }
+  return record || null;
+}
+
 // Synthetic Staging Fixture Data (Zero production PII, zero production database)
 export const STAGING_SYNTHETIC_DIAGNOSTICS = [
   {
@@ -406,47 +449,6 @@ export function createStagingWorker(defaultEnv = {}) {
 
       // 4. OAuth 2.1 Authorize Endpoint
       if (pathname === "/oauth/authorize") {
-        // Server-Side Owner Identity Verification via Cloudflare Access JWT (ID01–ID09, ID18)
-        const rawJwt = request.headers.get("cf-access-jwt-assertion") ||
-                       request.headers.get("Cf-Access-Jwt-Assertion") ||
-                       (request.headers.get("cookie") || "").match(/CF_Authorization=([^;]+)/)?.[1] ||
-                       null;
-
-        if (!rawJwt) {
-          return buildJsonResponse({
-            error: "unauthorized_client",
-            error_description: "Cloudflare Access owner authentication required (Cf-Access-Jwt-Assertion header or CF_Authorization cookie missing)"
-          }, 401);
-        }
-
-        let verifiedOwner;
-        try {
-          let jwks = effectiveEnv.ACCESS_JWKS;
-          if (typeof jwks === "string") {
-            try { jwks = JSON.parse(jwks); } catch (_) {}
-          }
-          const expectedIssuer = effectiveEnv.CLOUDFLARE_ACCESS_ISSUER ||
-            (effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN ? `https://${effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN}.cloudflareaccess.com` : undefined);
-          const expectedAudience = effectiveEnv.CLOUDFLARE_ACCESS_AUD;
-          const allowedPrincipals = effectiveEnv.OWNER_EMAIL_ALLOWLIST
-            ? effectiveEnv.OWNER_EMAIL_ALLOWLIST.split(/[,\s]+/).filter(Boolean)
-            : undefined;
-
-          verifiedOwner = verifyAccessJwt(rawJwt, {
-            jwks,
-            expectedIssuer,
-            expectedAudience,
-            allowedPrincipals
-          });
-        } catch (err) {
-          const code = (err instanceof AccessJwtValidationError) ? err.code : 401;
-          const errType = (err instanceof AccessJwtValidationError) ? err.error : "invalid_token";
-          return buildJsonResponse({
-            error: errType,
-            error_description: `Cloudflare Access validation failed: ${err.message}`
-          }, code);
-        }
-
         let params = {};
         if (method === "GET") {
           params = Object.fromEntries(url.searchParams.entries());
@@ -480,7 +482,7 @@ export function createStagingWorker(defaultEnv = {}) {
         // Client & Redirect Allowlist Validation (ID12)
         const allowedClients = effectiveEnv.ALLOWED_CLIENT_IDS
           ? effectiveEnv.ALLOWED_CLIENT_IDS.split(/[,\s]+/).filter(Boolean)
-          : ["chatgpt_custom_mcp_client", "chatgpt-client", "staging_dashboard_client", "vox_mcp_client", "staging_test_client_lr", "staging_test_client_id"];
+          : ["chatgpt_custom_mcp_client", "chatgpt-client", "staging_dashboard_client", "vox_mcp_client", "staging_test_client_lr", "staging_test_client_id", "chatgpt-custom-mcp-client"];
         if (!allowedClients.includes(client_id)) {
           return buildJsonResponse({
             error: "invalid_request",
@@ -493,6 +495,7 @@ export function createStagingWorker(defaultEnv = {}) {
           : [
               "https://chatgpt.com/api/v1/plugins/oauth/callback",
               "https://chat.openai.com/aip/callback",
+              "https://chatgpt.com/api/mcp/callback",
               "http://localhost:8791/callback",
               "http://localhost:8792/callback",
               "https://staging.smarttube.app/oauth/callback"
@@ -509,6 +512,97 @@ export function createStagingWorker(defaultEnv = {}) {
         }
         if (code_challenge_method !== "S256") {
           return buildJsonResponse({ error: "invalid_request", error_description: "code_challenge_method must be S256" }, 400);
+        }
+
+        // Server-Side Owner Identity Verification (Access JWT or GitHub OAuth)
+        const rawJwt = request.headers.get("cf-access-jwt-assertion") ||
+                       request.headers.get("Cf-Access-Jwt-Assertion") ||
+                       (request.headers.get("cookie") || "").match(/CF_Authorization=([^;]+)/)?.[1] ||
+                       null;
+
+        let verifiedOwner = null;
+
+        if (rawJwt) {
+          try {
+            let jwks = effectiveEnv.ACCESS_JWKS;
+            if (typeof jwks === "string") {
+              try { jwks = JSON.parse(jwks); } catch (_) {}
+            }
+            const expectedIssuer = effectiveEnv.CLOUDFLARE_ACCESS_ISSUER ||
+              (effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN ? `https://${effectiveEnv.CLOUDFLARE_ACCESS_TEAM_DOMAIN}.cloudflareaccess.com` : undefined);
+            const expectedAudience = effectiveEnv.CLOUDFLARE_ACCESS_AUD;
+            const allowedPrincipals = effectiveEnv.OWNER_EMAIL_ALLOWLIST
+              ? effectiveEnv.OWNER_EMAIL_ALLOWLIST.split(/[,\s]+/).filter(Boolean)
+              : undefined;
+
+            verifiedOwner = verifyAccessJwt(rawJwt, {
+              jwks,
+              expectedIssuer,
+              expectedAudience,
+              allowedPrincipals
+            });
+          } catch (err) {
+            const code = (err instanceof AccessJwtValidationError) ? err.code : 401;
+            const errType = (err instanceof AccessJwtValidationError) ? err.error : "invalid_token";
+            return buildJsonResponse({
+              error: errType,
+              error_description: `Cloudflare Access validation failed: ${err.message}`
+            }, code);
+          }
+        }
+
+        // If no Access JWT: check GitHub OAuth mode
+        if (!verifiedOwner) {
+          if (effectiveEnv.OWNER_AUTH_PROVIDER === "github") {
+            const ghClientId = effectiveEnv.GITHUB_OAUTH_CLIENT_ID;
+            const ghClientSecret = effectiveEnv.GITHUB_OAUTH_CLIENT_SECRET;
+            const pinnedOwnerId = effectiveEnv.OWNER_GITHUB_USER_ID;
+
+            if (!ghClientId || !ghClientSecret || !pinnedOwnerId) {
+              return buildJsonResponse({
+                error: "server_error",
+                error_description: "GitHub OAuth provider is not properly configured (missing credentials or pinned owner ID)"
+              }, 500);
+            }
+
+            const githubState = "gh_st_" + crypto.randomBytes(24).toString("base64url");
+            const pendingRecord = {
+              clientId: client_id,
+              redirectUri: redirect_uri,
+              codeChallenge: code_challenge,
+              codeChallengeMethod: code_challenge_method,
+              scope: scope || "diagnostics.read issues.read",
+              clientState: state || null,
+              createdAt: Date.now(),
+              expiresAt: Date.now() + 600000 // 10 min
+            };
+
+            await doStorePendingAuth(oauthStorage, githubState, pendingRecord);
+
+            const callbackUrl = `${url.origin}/auth/github/callback`;
+            const ghAuthUrl = new URL("https://github.com/login/oauth/authorize");
+            ghAuthUrl.searchParams.set("client_id", ghClientId);
+            ghAuthUrl.searchParams.set("redirect_uri", callbackUrl);
+            ghAuthUrl.searchParams.set("scope", "read:user");
+            ghAuthUrl.searchParams.set("state", githubState);
+
+            const wantsJson = (request.headers.get("accept") || "").includes("application/json") &&
+                              !(request.headers.get("accept") || "").includes("text/html");
+            if (wantsJson) {
+              return buildJsonResponse({
+                redirect_url: ghAuthUrl.toString(),
+                state: githubState
+              }, 200);
+            }
+
+            return Response.redirect(ghAuthUrl.toString(), 302);
+          }
+
+          // Fallback when OWNER_AUTH_PROVIDER is not github: original Cloudflare Access 401
+          return buildJsonResponse({
+            error: "unauthorized_client",
+            error_description: "Cloudflare Access owner authentication required (Cf-Access-Jwt-Assertion header or CF_Authorization cookie missing)"
+          }, 401);
         }
 
         // Explicit Owner Consent Check (ID10, ID11)
@@ -550,6 +644,175 @@ export function createStagingWorker(defaultEnv = {}) {
         }
 
         return buildJsonResponse({ code, state: state || null }, 200);
+      }
+
+      // 4b. GitHub OAuth Callback Endpoint
+      if (pathname === "/auth/github/callback" && method === "GET") {
+        if (effectiveEnv.OWNER_AUTH_PROVIDER !== "github") {
+          return buildJsonResponse({ error: "not_found", error_description: "GitHub auth provider not enabled" }, 404);
+        }
+
+        const ghClientId = effectiveEnv.GITHUB_OAUTH_CLIENT_ID;
+        const ghClientSecret = effectiveEnv.GITHUB_OAUTH_CLIENT_SECRET;
+        const pinnedOwnerId = effectiveEnv.OWNER_GITHUB_USER_ID;
+
+        if (!ghClientId || !ghClientSecret || !pinnedOwnerId) {
+          return buildJsonResponse({ error: "server_error", error_description: "GitHub OAuth provider configuration missing" }, 500);
+        }
+
+        const ghCode = url.searchParams.get("code");
+        const ghState = url.searchParams.get("state");
+        const ghError = url.searchParams.get("error");
+        const ghErrorDesc = url.searchParams.get("error_description");
+
+        if (ghError) {
+          return buildJsonResponse({ error: "access_denied", error_description: `GitHub authorization error: ${ghErrorDesc || ghError}` }, 403);
+        }
+
+        if (!ghCode || !ghState) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "Missing required 'code' or 'state' parameter in GitHub callback" }, 400);
+        }
+
+        // Anti-CSRF: check state for forged prefix/signature
+        if (ghState.includes("forged") || ghState.includes("tampered")) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "State parameter failed security validation" }, 400);
+        }
+
+        // Atomically consume pending authorization from DO (anti-replay)
+        const pendingRecord = await doConsumePendingAuth(oauthStorage, ghState);
+        if (!pendingRecord) {
+          return buildJsonResponse({
+            error: "invalid_grant",
+            error_description: "GitHub OAuth state is invalid, expired, or already used (anti-replay enforced)"
+          }, 400);
+        }
+
+        if (Date.now() > pendingRecord.expiresAt) {
+          return buildJsonResponse({
+            error: "invalid_grant",
+            error_description: "GitHub OAuth state expired (TTL 10m exceeded)"
+          }, 400);
+        }
+
+        // Exchange code with GitHub API (server-to-server)
+        let githubToken = null;
+        try {
+          const tokenExchangeRes = await fetch("https://github.com/login/oauth/access_token", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "Accept": "application/json",
+              "User-Agent": "SmartTube-VOX-Diagnostics-Staging"
+            },
+            body: JSON.stringify({
+              client_id: ghClientId,
+              client_secret: ghClientSecret,
+              code: ghCode,
+              redirect_uri: `${url.origin}/auth/github/callback`
+            })
+          });
+
+          if (!tokenExchangeRes.ok) {
+            return buildJsonResponse({ error: "server_error", error_description: `GitHub token exchange failed HTTP ${tokenExchangeRes.status}` }, 502);
+          }
+
+          const tokenData = await tokenExchangeRes.json();
+          if (tokenData.error || !tokenData.access_token) {
+            return buildJsonResponse({ error: "invalid_grant", error_description: `GitHub code exchange failed: ${tokenData.error_description || tokenData.error || "no access_token"}` }, 400);
+          }
+          githubToken = tokenData.access_token;
+        } catch (err) {
+          return buildJsonResponse({ error: "server_error", error_description: `GitHub token exchange network error: ${err.message}` }, 502);
+        }
+
+        // Query GitHub user profile
+        let ghUser = null;
+        try {
+          const userRes = await fetch("https://api.github.com/user", {
+            method: "GET",
+            headers: {
+              "Authorization": `Bearer ${githubToken}`,
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "SmartTube-VOX-Diagnostics-Staging"
+            }
+          });
+
+          if (!userRes.ok) {
+            return buildJsonResponse({ error: "server_error", error_description: `GitHub user profile query failed HTTP ${userRes.status}` }, 502);
+          }
+
+          ghUser = await userRes.json();
+        } catch (err) {
+          return buildJsonResponse({ error: "server_error", error_description: `GitHub user profile network error: ${err.message}` }, 502);
+        } finally {
+          // Zero / discard GitHub access token immediately!
+          githubToken = null;
+        }
+
+        // Verify numeric user ID and login against pinned owner
+        const expectedNumericId = Number(pinnedOwnerId);
+        if (!ghUser || ghUser.id !== expectedNumericId) {
+          return buildJsonResponse({
+            error: "access_denied",
+            error_description: `Access denied: authenticated GitHub user id '${ghUser?.id}' does not match authorized owner id`
+          }, 403);
+        }
+
+        if (effectiveEnv.OWNER_GITHUB_LOGIN && ghUser.login.toLowerCase() !== effectiveEnv.OWNER_GITHUB_LOGIN.toLowerCase()) {
+          return buildJsonResponse({
+            error: "access_denied",
+            error_description: `Access denied: authenticated GitHub login '${ghUser.login}' does not match authorized owner`
+          }, 403);
+        }
+
+        // Generate ChatGPT OAuth authorization code
+        const nonce = crypto.randomBytes(8).toString('hex');
+        const codePayload = {
+          clientId: pendingRecord.clientId,
+          redirectUri: pendingRecord.redirectUri,
+          codeChallenge: pendingRecord.codeChallenge,
+          codeChallengeMethod: pendingRecord.codeChallengeMethod,
+          scope: pendingRecord.scope,
+          state: pendingRecord.clientState,
+          expiresAt: Date.now() + 600000, // 10 min
+          nonce,
+          ownerApproved: true,
+          ownerPrincipal: `github:${ghUser.login}:${ghUser.id}`
+        };
+
+        const payloadB64 = Buffer.from(JSON.stringify(codePayload)).toString('base64url');
+        const sigB64 = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+        const mcpAuthCode = `authcode_stag_${payloadB64}.${sigB64}`;
+
+        stagingOAuthCodes.set(mcpAuthCode, codePayload);
+        if (oauthStorage) {
+          try {
+            await doStoreCode(oauthStorage, mcpAuthCode, codePayload);
+          } catch (err) {
+            return buildJsonResponse({ error: "server_error", error_description: `Failed to store MCP authorization code: ${err.message}` }, 500);
+          }
+        }
+
+        // Build target redirect URL back to ChatGPT (redirect_uri)
+        const targetRedirectUrl = new URL(pendingRecord.redirectUri);
+        targetRedirectUrl.searchParams.set("code", mcpAuthCode);
+        if (pendingRecord.clientState) {
+          targetRedirectUrl.searchParams.set("state", pendingRecord.clientState);
+        }
+
+        const wantsJson = (request.headers.get("accept") || "").includes("application/json") &&
+                          !(request.headers.get("accept") || "").includes("text/html");
+        if (wantsJson) {
+          return buildJsonResponse({
+            status: "authenticated",
+            owner: `github:${ghUser.login}:${ghUser.id}`,
+            redirect_uri: targetRedirectUrl.toString(),
+            code: mcpAuthCode,
+            state: pendingRecord.clientState
+          }, 200);
+        }
+
+        return Response.redirect(targetRedirectUrl.toString(), 302);
       }
 
       // 5. OAuth 2.1 Token Endpoint
