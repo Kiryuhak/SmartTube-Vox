@@ -400,6 +400,23 @@ export function createStagingWorker(defaultEnv = {}) {
       const pathname = url.pathname;
       const method = request.method;
 
+      const reqStart = Date.now();
+      const corrId = crypto.randomBytes(4).toString('hex');
+      const hasAuth = request.headers.has("authorization");
+      const mcpVersionHdr = request.headers.get("mcp-protocol-version") || "none";
+      const contentTypeHdr = request.headers.get("content-type") || "none";
+
+      console.log(JSON.stringify({
+        tag: "VOX_R51_REQ",
+        corrId,
+        ts: new Date().toISOString(),
+        m: method,
+        p: pathname,
+        pv: mcpVersionHdr,
+        ct: contentTypeHdr,
+        auth: hasAuth ? "PRESENT" : "ABSENT"
+      }));
+
       // Standard CORS Preflight
       if (method === "OPTIONS") {
         return new Response(null, {
@@ -469,8 +486,8 @@ export function createStagingWorker(defaultEnv = {}) {
         });
       }
 
-      // 3. RFC 8414 OAuth 2.0 Authorization Server Metadata
-      if (pathname === "/.well-known/oauth-authorization-server" && method === "GET") {
+      // 3. RFC 8414 OAuth 2.0 Authorization Server & OpenID Configuration Metadata
+      if ((pathname === "/.well-known/oauth-authorization-server" || pathname === "/.well-known/openid-configuration") && method === "GET") {
         return buildJsonResponse({
           issuer: url.origin,
           authorization_endpoint: `${url.origin}/oauth/authorize`,
@@ -949,6 +966,7 @@ export function createStagingWorker(defaultEnv = {}) {
         }
 
         let { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+        const effectiveRefreshToken = refresh_token || params.refreshToken;
 
         // Extract client_id from Authorization: Basic header if omitted in request body (RFC 6749 Section 2.3.1)
         if (!client_id) {
@@ -1094,7 +1112,7 @@ export function createStagingWorker(defaultEnv = {}) {
             scope: record.scope
           }, 200);
         } else if (grant_type === "refresh_token") {
-          if (!refresh_token) {
+          if (!effectiveRefreshToken) {
             return buildJsonResponse({ error: "invalid_request", error_description: "Missing refresh_token" }, 400);
           }
 
@@ -1105,7 +1123,7 @@ export function createStagingWorker(defaultEnv = {}) {
             let storageRes;
             try {
               storageRes = await doRedeemRefreshToken(oauthStorage, {
-                refreshToken: refresh_token,
+                refreshToken: effectiveRefreshToken,
                 clientId: client_id,
                 hmacSecret: STAGING_HMAC_SECRET
               });
@@ -1128,9 +1146,9 @@ export function createStagingWorker(defaultEnv = {}) {
             }, 500);
           } else {
             // Local / isolate memory fallback with HMAC verification
-            refRecord = stagingRefreshTokens.get(refresh_token);
-            if (!refRecord && refresh_token.startsWith("refresh-stag-")) {
-              const parts = refresh_token.slice("refresh-stag-".length).split(".");
+            refRecord = stagingRefreshTokens.get(effectiveRefreshToken);
+            if (!refRecord && effectiveRefreshToken.startsWith("refresh-stag-")) {
+              const parts = effectiveRefreshToken.slice("refresh-stag-".length).split(".");
               if (parts.length === 2) {
                 const [payloadB64, sigB64] = parts;
                 const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
@@ -1160,13 +1178,13 @@ export function createStagingWorker(defaultEnv = {}) {
             }
 
             const nonceKey = refRecord.refreshNonce ? `nonce_${refRecord.refreshNonce}` : null;
-            if (stagingRevokedTokens.has(refresh_token) || (nonceKey && stagingRevokedTokens.has(nonceKey))) {
+            if (stagingRevokedTokens.has(effectiveRefreshToken) || (nonceKey && stagingRevokedTokens.has(nonceKey))) {
               return buildJsonResponse({ error: "invalid_grant", error_description: "Refresh token has already been used or revoked (replay detected)" }, 400);
             }
 
             // Invalidate the old refresh token (single-use rotation)
-            stagingRefreshTokens.delete(refresh_token);
-            stagingRevokedTokens.add(refresh_token);
+            stagingRefreshTokens.delete(effectiveRefreshToken);
+            stagingRevokedTokens.add(effectiveRefreshToken);
             if (nonceKey) stagingRevokedTokens.add(nonceKey);
 
             // Mint next rotated refresh token
