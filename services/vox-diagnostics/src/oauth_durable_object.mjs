@@ -35,6 +35,7 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
     this.redeemedCodes = new Map(); // code -> timestamp of redemption
     this.revokedTokens = new Set();
     this.tokens = new Map();
+    this.refreshTokens = new Map();
     this.failClosedMode = false; // For failure injection (LR14)
   }
 
@@ -245,6 +246,204 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
   }
 
   /**
+   * Atomically store an issued refresh token.
+   * @param {string} refreshToken
+   * @param {object} record
+   */
+  async storeRefreshToken(refreshToken, record) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+
+    this.refreshTokens.set(refreshToken, record);
+
+    if (this.storage) {
+      try {
+        await this.storage.put("refresh:" + refreshToken, record);
+        await this.storage.put("refresh_created:" + refreshToken, Date.now());
+      } catch (err) {
+        throw new Error(`DO_STORAGE_PUT_FAILED: ${err.message}`);
+      }
+    }
+
+    return { ok: true };
+  }
+
+  /**
+   * Atomically redeem and rotate a refresh token.
+   * Enforces single-use rotation across all isolates.
+   * @param {object} params
+   * @param {string} params.refreshToken
+   * @param {string} [params.clientId]
+   * @param {string} params.hmacSecret
+   */
+  async redeemRefreshToken({ refreshToken, clientId, hmacSecret }) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+
+    // 1. Check if token or its nonce has already been revoked or redeemed
+    let isRevoked = this.revokedTokens.has(refreshToken);
+    if (!isRevoked && this.storage) {
+      try {
+        const storedRevoked = await this.storage.get("revoked:" + refreshToken);
+        if (storedRevoked !== undefined && storedRevoked !== null) {
+          isRevoked = true;
+          this.revokedTokens.add(refreshToken);
+        }
+      } catch (err) {
+        throw new Error(`DO_STORAGE_GET_FAILED: ${err.message}`);
+      }
+    }
+
+    if (isRevoked) {
+      return {
+        status: 400,
+        body: {
+          error: "invalid_grant",
+          error_description: "Refresh token has already been used or revoked (replay detected, rotation enforced by Durable Object)"
+        }
+      };
+    }
+
+    // 2. Retrieve refresh record (from in-memory, SQLite DO storage, or fallback HMAC verification)
+    let record = this.refreshTokens.get(refreshToken);
+    if (!record && this.storage) {
+      try {
+        record = await this.storage.get("refresh:" + refreshToken);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_GET_FAILED: ${err.message}`);
+      }
+    }
+
+    if (!record && refreshToken.startsWith("refresh-stag-")) {
+      const parts = refreshToken.slice("refresh-stag-".length).split(".");
+      if (parts.length === 2) {
+        const [payloadB64, sigB64] = parts;
+        const expectedSig = crypto.createHmac('sha256', hmacSecret).update(payloadB64).digest('base64url');
+        const sigBuf = Buffer.from(sigB64);
+        const expectedBuf = Buffer.from(expectedSig);
+        if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+          try {
+            record = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (!record) {
+      return {
+        status: 400,
+        body: {
+          error: "invalid_grant",
+          error_description: "Refresh token invalid or cryptographic signature verification failed"
+        }
+      };
+    }
+
+    // 3. Nonce replay check
+    if (record.refreshNonce) {
+      const nonceKey = `nonce_${record.refreshNonce}`;
+      let isNonceRevoked = this.revokedTokens.has(nonceKey);
+      if (!isNonceRevoked && this.storage) {
+        try {
+          const storedNonce = await this.storage.get("revoked_nonce:" + record.refreshNonce);
+          if (storedNonce !== undefined && storedNonce !== null) {
+            isNonceRevoked = true;
+            this.revokedTokens.add(nonceKey);
+          }
+        } catch (err) {
+          throw new Error(`DO_STORAGE_GET_FAILED: ${err.message}`);
+        }
+      }
+
+      if (isNonceRevoked) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid_grant",
+            error_description: "Refresh token nonce has already been redeemed (replay detected)"
+          }
+        };
+      }
+    }
+
+    // 4. Expiration check
+    if (record.expiresAt && Date.now() > record.expiresAt) {
+      return {
+        status: 400,
+        body: {
+          error: "invalid_grant",
+          error_description: "Refresh token has expired"
+        }
+      };
+    }
+
+    // 5. Client binding check
+    if (clientId && record.clientId !== clientId) {
+      return {
+        status: 400,
+        body: {
+          error: "invalid_grant",
+          error_description: "client_id mismatch on refresh_token"
+        }
+      };
+    }
+
+    // 6. Invalidate old refresh token (single-use rotation)
+    const now = Date.now();
+    this.revokedTokens.add(refreshToken);
+    if (record.refreshNonce) {
+      this.revokedTokens.add(`nonce_${record.refreshNonce}`);
+    }
+    this.refreshTokens.delete(refreshToken);
+
+    if (this.storage) {
+      try {
+        await this.storage.put("revoked:" + refreshToken, now);
+        if (record.refreshNonce) {
+          await this.storage.put("revoked_nonce:" + record.refreshNonce, now);
+        }
+        await this.storage.delete("refresh:" + refreshToken);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_PUT_FAILED: ${err.message}`);
+      }
+    }
+
+    // 7. Mint next rotated refresh token
+    const nextNonce = crypto.randomBytes(12).toString('hex');
+    const nextPayload = {
+      clientId: record.clientId,
+      scope: record.scope,
+      ownerApproved: !!record.ownerApproved,
+      ownerPrincipal: record.ownerPrincipal || null,
+      expiresAt: Date.now() + (30 * 24 * 3600 * 1000), // 30 days
+      refreshNonce: nextNonce
+    };
+    const nextB64 = Buffer.from(JSON.stringify(nextPayload)).toString('base64url');
+    const nextSig = crypto.createHmac('sha256', hmacSecret).update(nextB64).digest('base64url');
+    const nextRefreshToken = `refresh-stag-${nextB64}.${nextSig}`;
+
+    this.refreshTokens.set(nextRefreshToken, nextPayload);
+    if (this.storage) {
+      try {
+        await this.storage.put("refresh:" + nextRefreshToken, nextPayload);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_PUT_FAILED: ${err.message}`);
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        record,
+        nextRefreshToken
+      }
+    };
+  }
+
+  /**
    * Revoke an issued access or refresh token.
    * @param {string} token
    */
@@ -264,14 +463,18 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
       }
     }
 
-    if (token.startsWith("bearer-stag-") && token.includes(".")) {
+    const isBearer = token.startsWith("bearer-stag-");
+    const isRefresh = token.startsWith("refresh-stag-");
+    if ((isBearer || isRefresh) && token.includes(".")) {
       try {
-        const parts = token.slice("bearer-stag-".length).split(".");
+        const prefix = isBearer ? "bearer-stag-" : "refresh-stag-";
+        const parts = token.slice(prefix.length).split(".");
         const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-        if (parsed.tokenNonce) {
-          this.revokedTokens.add(`nonce_${parsed.tokenNonce}`);
+        const nonce = parsed.tokenNonce || parsed.refreshNonce;
+        if (nonce) {
+          this.revokedTokens.add(`nonce_${nonce}`);
           if (this.storage) {
-            await this.storage.put("revoked_nonce:" + parsed.tokenNonce, now);
+            await this.storage.put("revoked_nonce:" + nonce, now);
           }
         }
       } catch (_) {}
@@ -303,16 +506,20 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
       }
     }
 
-    if (token.startsWith("bearer-stag-") && token.includes(".")) {
+    const isBearer = token.startsWith("bearer-stag-");
+    const isRefresh = token.startsWith("refresh-stag-");
+    if ((isBearer || isRefresh) && token.includes(".")) {
       try {
-        const parts = token.slice("bearer-stag-".length).split(".");
+        const prefix = isBearer ? "bearer-stag-" : "refresh-stag-";
+        const parts = token.slice(prefix.length).split(".");
         const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-        if (parsed.tokenNonce) {
-          if (this.revokedTokens.has(`nonce_${parsed.tokenNonce}`)) return true;
+        const nonce = parsed.tokenNonce || parsed.refreshNonce;
+        if (nonce) {
+          if (this.revokedTokens.has(`nonce_${nonce}`)) return true;
           if (this.storage) {
-            const storedNonce = await this.storage.get("revoked_nonce:" + parsed.tokenNonce);
+            const storedNonce = await this.storage.get("revoked_nonce:" + nonce);
             if (storedNonce !== undefined && storedNonce !== null) {
-              this.revokedTokens.add(`nonce_${parsed.tokenNonce}`);
+              this.revokedTokens.add(`nonce_${nonce}`);
               return true;
             }
           }
@@ -345,6 +552,24 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
       if (pathname === "/redeem" && request.method === "POST") {
         const body = await request.json();
         const res = await this.redeemCode(body);
+        return new Response(JSON.stringify(res.body), {
+          status: res.status,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/store_refresh" && request.method === "POST") {
+        const body = await request.json();
+        const res = await this.storeRefreshToken(body.refreshToken, body.record);
+        return new Response(JSON.stringify(res), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/redeem_refresh" && request.method === "POST") {
+        const body = await request.json();
+        const res = await this.redeemRefreshToken(body);
         return new Response(JSON.stringify(res.body), {
           status: res.status,
           headers: { "Content-Type": "application/json" }

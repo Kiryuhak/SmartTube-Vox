@@ -126,6 +126,43 @@ export async function doIsTokenRevoked(oauthStorage, token) {
   return false;
 }
 
+export async function doStoreRefreshToken(oauthStorage, refreshToken, record) {
+  if (!oauthStorage) return { ok: true };
+  if (typeof oauthStorage.storeRefreshToken === 'function') {
+    return await oauthStorage.storeRefreshToken(refreshToken, record);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/store_refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken, record })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `DO_STORE_REFRESH_FAILED_${res.status}`);
+    }
+    return await res.json();
+  }
+  return { ok: true };
+}
+
+export async function doRedeemRefreshToken(oauthStorage, params) {
+  if (!oauthStorage) throw new Error("NO_OAUTH_STORAGE_BOUND");
+  if (typeof oauthStorage.redeemRefreshToken === 'function') {
+    return await oauthStorage.redeemRefreshToken(params);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/redeem_refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params)
+    });
+    const body = await res.json().catch(() => ({ error: "server_error" }));
+    return { status: res.status, body };
+  }
+  throw new Error("UNSUPPORTED_DO_INTERFACE");
+}
+
 // Synthetic Staging Fixture Data (Zero production PII, zero production database)
 export const STAGING_SYNTHETIC_DIAGNOSTICS = [
   {
@@ -337,7 +374,8 @@ export function createStagingWorker(defaultEnv = {}) {
           scopes_supported: [
             "diagnostics.read",
             "issues.read",
-            "issues.propose"
+            "issues.propose",
+            "offline_access"
           ],
           bearer_methods_supported: ["header"],
           resource_documentation: `${url.origin}/docs/mcp`
@@ -359,7 +397,8 @@ export function createStagingWorker(defaultEnv = {}) {
           scopes_supported: [
             "diagnostics.read",
             "issues.read",
-            "issues.propose"
+            "issues.propose",
+            "offline_access"
           ],
           service_documentation: `${url.origin}/docs/oauth`
         });
@@ -617,14 +656,35 @@ export function createStagingWorker(defaultEnv = {}) {
           const tokenB64 = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
           const tokenSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
           const accessToken = `bearer-stag-${tokenB64}.${tokenSig}`;
-          const newRefreshToken = `refresh-stag-${crypto.randomBytes(16).toString('hex')}`;
 
-          stagingTokens.set(accessToken, tokenPayload);
-          stagingRefreshTokens.set(newRefreshToken, {
+          const refreshNonce = crypto.randomBytes(12).toString('hex');
+          const refreshPayload = {
             clientId: client_id,
             scope: record.scope,
-            originalToken: accessToken
-          });
+            ownerApproved: !!record.ownerApproved,
+            ownerPrincipal: record.ownerPrincipal || null,
+            expiresAt: Date.now() + (30 * 24 * 3600 * 1000), // 30-day refresh lifetime
+            refreshNonce
+          };
+          const refreshB64 = Buffer.from(JSON.stringify(refreshPayload)).toString('base64url');
+          const refreshSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(refreshB64).digest('base64url');
+          const newRefreshToken = `refresh-stag-${refreshB64}.${refreshSig}`;
+
+          stagingTokens.set(accessToken, tokenPayload);
+          stagingRefreshTokens.set(newRefreshToken, refreshPayload);
+
+          if (oauthStorage) {
+            try {
+              await doStoreRefreshToken(oauthStorage, newRefreshToken, refreshPayload);
+            } catch (err) {
+              if (effectiveEnv.REQUIRE_DO_STORAGE === true || effectiveEnv.REQUIRE_DO_STORAGE === "true") {
+                return buildJsonResponse({
+                  error: "server_error",
+                  error_description: `Durable Object refresh token storage failed (fail-closed): ${err.message}`
+                }, 500);
+              }
+            }
+          }
 
           return buildJsonResponse({
             access_token: accessToken,
@@ -637,24 +697,114 @@ export function createStagingWorker(defaultEnv = {}) {
           if (!refresh_token) {
             return buildJsonResponse({ error: "invalid_request", error_description: "Missing refresh_token" }, 400);
           }
-          const refRecord = stagingRefreshTokens.get(refresh_token);
-          if (!refRecord) {
-            return buildJsonResponse({ error: "invalid_grant", error_description: "Invalid or expired refresh_token" }, 400);
+
+          let refRecord = null;
+          let nextRefreshToken = null;
+
+          if (oauthStorage) {
+            let storageRes;
+            try {
+              storageRes = await doRedeemRefreshToken(oauthStorage, {
+                refreshToken: refresh_token,
+                clientId: client_id,
+                hmacSecret: STAGING_HMAC_SECRET
+              });
+            } catch (err) {
+              return buildJsonResponse({
+                error: "server_error",
+                error_description: `Durable Object refresh redemption failure (fail-closed): ${err.message}`
+              }, 500);
+            }
+
+            if (storageRes.status !== 200) {
+              return buildJsonResponse(storageRes.body, storageRes.status);
+            }
+            refRecord = storageRes.body.record;
+            nextRefreshToken = storageRes.body.nextRefreshToken;
+          } else if (effectiveEnv.REQUIRE_DO_STORAGE === true || effectiveEnv.REQUIRE_DO_STORAGE === "true") {
+            return buildJsonResponse({
+              error: "server_error",
+              error_description: "Durable Object storage required but not bound (fail-closed enforced by LR14)"
+            }, 500);
+          } else {
+            // Local / isolate memory fallback with HMAC verification
+            refRecord = stagingRefreshTokens.get(refresh_token);
+            if (!refRecord && refresh_token.startsWith("refresh-stag-")) {
+              const parts = refresh_token.slice("refresh-stag-".length).split(".");
+              if (parts.length === 2) {
+                const [payloadB64, sigB64] = parts;
+                const expectedSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(payloadB64).digest('base64url');
+                const sigBuf = Buffer.from(sigB64);
+                const expectedBuf = Buffer.from(expectedSig);
+                if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+                  try {
+                    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+                    if (parsed.expiresAt && Date.now() <= parsed.expiresAt) {
+                      refRecord = parsed;
+                    }
+                  } catch (_) {}
+                }
+              }
+            }
+
+            if (!refRecord) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "Invalid or expired refresh_token" }, 400);
+            }
+
+            if (refRecord.expiresAt && Date.now() > refRecord.expiresAt) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "Refresh token has expired" }, 400);
+            }
+
+            if (client_id && refRecord.clientId !== client_id) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "client_id mismatch on refresh_token" }, 400);
+            }
+
+            const nonceKey = refRecord.refreshNonce ? `nonce_${refRecord.refreshNonce}` : null;
+            if (stagingRevokedTokens.has(refresh_token) || (nonceKey && stagingRevokedTokens.has(nonceKey))) {
+              return buildJsonResponse({ error: "invalid_grant", error_description: "Refresh token has already been used or revoked (replay detected)" }, 400);
+            }
+
+            // Invalidate the old refresh token (single-use rotation)
+            stagingRefreshTokens.delete(refresh_token);
+            stagingRevokedTokens.add(refresh_token);
+            if (nonceKey) stagingRevokedTokens.add(nonceKey);
+
+            // Mint next rotated refresh token
+            const nextNonce = crypto.randomBytes(12).toString('hex');
+            const nextPayload = {
+              clientId: refRecord.clientId,
+              scope: refRecord.scope,
+              ownerApproved: !!refRecord.ownerApproved,
+              ownerPrincipal: refRecord.ownerPrincipal || null,
+              expiresAt: Date.now() + (30 * 24 * 3600 * 1000),
+              refreshNonce: nextNonce
+            };
+            const nextB64 = Buffer.from(JSON.stringify(nextPayload)).toString('base64url');
+            const nextSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(nextB64).digest('base64url');
+            nextRefreshToken = `refresh-stag-${nextB64}.${nextSig}`;
+            stagingRefreshTokens.set(nextRefreshToken, nextPayload);
           }
 
-          const newAccessToken = `bearer-stag-${crypto.randomBytes(16).toString('hex')}`;
-          stagingTokens.set(newAccessToken, {
+          // Mint newly HMAC-signed access token preserving principal and approval
+          const tokenNonce = crypto.randomBytes(8).toString('hex');
+          const tokenPayload = {
             actor: refRecord.clientId,
             scopes: refRecord.scope.split(/\s+/).filter(Boolean),
-            ownerApproved: false,
-            expiresAt: Date.now() + 3600000
-          });
+            ownerApproved: !!refRecord.ownerApproved,
+            ownerPrincipal: refRecord.ownerPrincipal || null,
+            expiresAt: Date.now() + 3600000,
+            tokenNonce
+          };
+          const tokenB64 = Buffer.from(JSON.stringify(tokenPayload)).toString('base64url');
+          const tokenSig = crypto.createHmac('sha256', STAGING_HMAC_SECRET).update(tokenB64).digest('base64url');
+          const newAccessToken = `bearer-stag-${tokenB64}.${tokenSig}`;
+          stagingTokens.set(newAccessToken, tokenPayload);
 
           return buildJsonResponse({
             access_token: newAccessToken,
             token_type: "Bearer",
             expires_in: 3600,
-            refresh_token: refresh_token,
+            refresh_token: nextRefreshToken,
             scope: refRecord.scope
           }, 200);
         } else {
@@ -674,6 +824,9 @@ export function createStagingWorker(defaultEnv = {}) {
           if (stagingTokens.has(token)) {
             stagingTokens.get(token).revoked = true;
           }
+          if (stagingRefreshTokens.has(token)) {
+            stagingRefreshTokens.delete(token);
+          }
           stagingRevokedTokens.add(token);
           if (oauthStorage) {
             try {
@@ -682,11 +835,18 @@ export function createStagingWorker(defaultEnv = {}) {
               return buildJsonResponse({ error: "server_error", error_description: `Failed to revoke token in DO storage: ${err.message}` }, 500);
             }
           }
-          if (token.startsWith("bearer-stag-") && token.includes(".")) {
+          const isBearer = token.startsWith("bearer-stag-");
+          const isRefresh = token.startsWith("refresh-stag-");
+          if ((isBearer || isRefresh) && token.includes(".")) {
             try {
-              const parts = token.slice("bearer-stag-".length).split(".");
+              const prefix = isBearer ? "bearer-stag-" : "refresh-stag-";
+              const parts = token.slice(prefix.length).split(".");
               const parsed = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-              if (parsed.tokenNonce) stagingRevokedTokens.add(parsed.tokenNonce);
+              const nonce = parsed.tokenNonce || parsed.refreshNonce;
+              if (nonce) {
+                stagingRevokedTokens.add(nonce);
+                stagingRevokedTokens.add(`nonce_${nonce}`);
+              }
             } catch (_) {}
           }
         }
