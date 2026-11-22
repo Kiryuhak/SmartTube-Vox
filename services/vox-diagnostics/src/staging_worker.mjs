@@ -948,7 +948,19 @@ export function createStagingWorker(defaultEnv = {}) {
           params = Object.fromEntries(new URLSearchParams(bodyText).entries());
         }
 
-        const { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+        let { grant_type, code, redirect_uri, client_id, code_verifier, refresh_token } = params;
+
+        // Extract client_id from Authorization: Basic header if omitted in request body (RFC 6749 Section 2.3.1)
+        if (!client_id) {
+          const authHdr = request.headers.get("authorization") || "";
+          if (authHdr.toLowerCase().startsWith("basic ")) {
+            try {
+              const decoded = Buffer.from(authHdr.slice(6).trim(), "base64").toString("utf8");
+              const colon = decoded.indexOf(":");
+              client_id = colon !== -1 ? decoded.slice(0, colon) : decoded;
+            } catch (_) {}
+          }
+        }
 
         if (grant_type === "authorization_code") {
           if (!code || !code_verifier || !client_id) {
@@ -1317,16 +1329,6 @@ export function createStagingWorker(defaultEnv = {}) {
 
       const rawProtocolHeader = request.headers.get("mcp-protocol-version") || DEFAULT_PROTOCOL_VERSION;
       const rawProtocol = rawProtocolHeader.split(",")[0].trim();
-      if (rawProtocol === "2024-11-05") {
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          error: {
-            code: -32600,
-            message: "UNSUPPORTED_PROTOCOL_TRANSPORT: Protocol 2024-11-05 requires legacy SSE transport at endpoint /sse."
-          },
-          id: null
-        }, 400);
-      }
 
       if (!SUPPORTED_PROTOCOL_VERSIONS.includes(rawProtocol)) {
         return buildJsonResponse({
@@ -1350,221 +1352,287 @@ export function createStagingWorker(defaultEnv = {}) {
         }, 400);
       }
 
-      const rpcId = payload.id !== undefined ? payload.id : null;
-      const rpcMethod = payload.method;
-      const rpcParams = payload.params || {};
+      const handleSingleRpc = (msg) => {
+        const rpcId = msg && msg.id !== undefined ? msg.id : null;
+        const rpcMethod = msg ? msg.method : undefined;
+        const rpcParams = (msg && msg.params) || {};
 
-      // Method: server/discover
-      if (rpcMethod === "server/discover") {
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: {
-            protocolVersion: rawProtocol,
-            serverInfo: {
-              name: "vox-diagnostics-staging-worker",
-              version: "12.0.0-staging.1",
-              environment: "staging",
-              readOnly: true
-            },
-            capabilities: { tools: { listChanged: false } },
-            supportedMethods: ["server/discover", "tools/list", "tools/call"]
-          }
-        }, 200, { "MCP-Protocol-Version": rawProtocol });
-      }
-
-      // Method: initialize (for stateful versions)
-      if (rpcMethod === "initialize") {
-        const clientVersion = rpcParams.protocolVersion || rawProtocol;
-        const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(clientVersion)
-          ? clientVersion
-          : rawProtocol;
-
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: {
-            protocolVersion: negotiatedVersion,
-            serverInfo: {
-              name: "vox-diagnostics-staging-worker",
-              version: "12.0.0-staging.1",
-              environment: "staging",
-              readOnly: true
-            },
-            capabilities: { tools: { listChanged: false } }
-          }
-        }, 200, { "MCP-Protocol-Version": negotiatedVersion });
-      }
-
-      // Method: notifications/initialized (Streamable HTTP 202 response)
-      if (rpcMethod === "notifications/initialized") {
-        return new Response(null, { status: 202, headers: { "MCP-Protocol-Version": rawProtocol } });
-      }
-
-      // Method: tools/list (Read-Only tools ONLY: diagnostics and issues queries)
-      if (rpcMethod === "tools/list") {
-        const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
-        const readOnlyTools = MCP_TOOLS_DEFINITIONS
-          .filter(def => allowedReadOnly.includes(def.name))
-          .map(def => ({
-            name: def.name,
-            description: def.description,
-            inputSchema: def.parameters
-          }));
-
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          id: rpcId,
-          result: { tools: readOnlyTools }
-        }, 200, { "MCP-Protocol-Version": rawProtocol });
-      }
-
-      // Method: tools/call
-      if (rpcMethod === "tools/call") {
-        const toolName = rpcParams.name;
-        const toolArgs = rpcParams.arguments || {};
-
-        // Hardcoded block on write tools
-        if (["vox_update_issue_status", "vox_add_issue_comment"].includes(toolName)) {
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            error: {
-              code: -32003,
-              message: "WRITE_GATE_BLOCKED: Staging environment is strictly read-only. Mutation tools are blocked."
-            }
-          }, 403, { "MCP-Protocol-Version": rawProtocol });
-        }
-
-        if (toolName === "vox_list_diagnostics") {
-          const res = adapterListDiagnostics(toolArgs);
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              content: [{
-                type: "text",
-                text: JSON.stringify(res)
-              }]
-            }
-          }, 200, { "MCP-Protocol-Version": rawProtocol });
-        }
-
-        if (toolName === "vox_get_diagnostic") {
-          const reportId = toolArgs.report_id || toolArgs.id;
-          const report = adapterGetDiagnosticById(reportId);
-          if (!report) {
-            return buildJsonResponse({
+        // Method: server/discover
+        if (rpcMethod === "server/discover") {
+          return {
+            status: 200,
+            body: {
               jsonrpc: "2.0",
               id: rpcId,
-              error: { code: -32004, message: `Diagnostic report not found: ${reportId}` }
-            }, 404, { "MCP-Protocol-Version": rawProtocol });
-          }
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              content: [{
-                type: "text",
-                text: JSON.stringify({ status: "OK", report })
-              }]
-            }
-          }, 200, { "MCP-Protocol-Version": rawProtocol });
-        }
-
-        if (toolName === "vox_list_issues") {
-          const res = adapterListIssues(toolArgs);
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              content: [{
-                type: "text",
-                text: JSON.stringify(res)
-              }]
-            }
-          }, 200, { "MCP-Protocol-Version": rawProtocol });
-        }
-
-        if (toolName === "vox_get_issue") {
-          const issueId = toolArgs.issue_id !== undefined ? toolArgs.issue_id : toolArgs.id;
-          const issue = adapterGetIssueById(issueId);
-          if (!issue) {
-            return buildJsonResponse({
-              jsonrpc: "2.0",
-              id: rpcId,
-              error: { code: -32004, message: `Issue not found: #${issueId}` }
-            }, 404, { "MCP-Protocol-Version": rawProtocol });
-          }
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              content: [{
-                type: "text",
-                text: JSON.stringify({ status: "OK", issue })
-              }]
-            }
-          }, 200, { "MCP-Protocol-Version": rawProtocol });
-        }
-
-        if (toolName === "vox_propose_status_change") {
-          const issue = STAGING_SYNTHETIC_ISSUES.find(i => i.issueId === toolArgs.issue_id);
-          if (!issue) {
-            return buildJsonResponse({
-              jsonrpc: "2.0",
-              id: rpcId,
-              error: { code: -32004, message: `Issue not found: #${toolArgs.issue_id}` }
-            }, 404, { "MCP-Protocol-Version": rawProtocol });
-          }
-
-          if (toolArgs.expected_revision !== issue.revision) {
-            return buildJsonResponse({
-              jsonrpc: "2.0",
-              id: rpcId,
-              error: {
-                code: -32005,
-                message: `CAS_CONFLICT: Issue #${issue.issueId} revision is ${issue.revision}, but proposal expected ${toolArgs.expected_revision}.`
+              result: {
+                protocolVersion: rawProtocol,
+                serverInfo: {
+                  name: "vox-diagnostics-staging-worker",
+                  version: "12.0.0-staging.1",
+                  environment: "staging",
+                  readOnly: true
+                },
+                capabilities: { tools: { listChanged: false } },
+                supportedMethods: ["server/discover", "tools/list", "tools/call"]
               }
-            }, 409, { "MCP-Protocol-Version": rawProtocol });
-          }
-
-          const proposal = {
-            dry_run: true,
-            issue_id: issue.issueId,
-            current_status: issue.status,
-            proposed_status: toolArgs.new_status,
-            expected_revision: toolArgs.expected_revision,
-            next_revision: issue.revision + 1,
-            reason: sanitizePii(toolArgs.reason || ""),
-            evidence_ref: sanitizePii(toolArgs.evidence_ref || ""),
-            action: "PROPOSAL_VALIDATED_NO_MUTATION"
-          };
-
-          return buildJsonResponse({
-            jsonrpc: "2.0",
-            id: rpcId,
-            result: {
-              content: [{
-                type: "text",
-                text: JSON.stringify(proposal, null, 2)
-              }]
             }
-          }, 200, { "MCP-Protocol-Version": rawProtocol });
+          };
         }
 
-        return buildJsonResponse({
-          jsonrpc: "2.0",
-          id: rpcId,
-          error: { code: -32601, message: `Tool not found or unsupported: ${toolName}` }
-        }, 404, { "MCP-Protocol-Version": rawProtocol });
+        // Method: initialize (for stateful versions and standard handshake)
+        if (rpcMethod === "initialize") {
+          const clientVersion = rpcParams.protocolVersion || rawProtocol;
+          const negotiatedVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(clientVersion)
+            ? clientVersion
+            : rawProtocol;
+
+          return {
+            status: 200,
+            headers: { "MCP-Protocol-Version": negotiatedVersion },
+            body: {
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: {
+                protocolVersion: negotiatedVersion,
+                serverInfo: {
+                  name: "vox-diagnostics-staging-worker",
+                  version: "12.0.0-staging.1",
+                  environment: "staging",
+                  readOnly: true
+                },
+                capabilities: { tools: { listChanged: false } }
+              }
+            }
+          };
+        }
+
+        // Method: notifications/initialized (Streamable HTTP 202 response)
+        if (rpcMethod === "notifications/initialized") {
+          return { status: 202, body: null };
+        }
+
+        // Method: tools/list (Read-Only tools ONLY: diagnostics and issues queries)
+        if (rpcMethod === "tools/list") {
+          const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
+          const readOnlyTools = MCP_TOOLS_DEFINITIONS
+            .filter(def => allowedReadOnly.includes(def.name))
+            .map(def => ({
+              name: def.name,
+              description: def.description,
+              inputSchema: def.parameters,
+              readOnlyHint: true,
+              annotations: {
+                readOnlyHint: true
+              }
+            }));
+
+          return {
+            status: 200,
+            body: {
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: { tools: readOnlyTools }
+            }
+          };
+        }
+
+        // Method: tools/call
+        if (rpcMethod === "tools/call") {
+          const toolName = rpcParams.name;
+          const toolArgs = rpcParams.arguments || {};
+
+          // Hardcoded block on write tools
+          if (["vox_update_issue_status", "vox_add_issue_comment"].includes(toolName)) {
+            return {
+              status: 403,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                error: {
+                  code: -32003,
+                  message: "WRITE_GATE_BLOCKED: Staging environment is strictly read-only. Mutation tools are blocked."
+                }
+              }
+            };
+          }
+
+          if (toolName === "vox_list_diagnostics") {
+            const res = adapterListDiagnostics(toolArgs);
+            return {
+              status: 200,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                result: {
+                  content: [{
+                    type: "text",
+                    text: JSON.stringify(res)
+                  }]
+                }
+              }
+            };
+          }
+
+          if (toolName === "vox_get_diagnostic") {
+            const reportId = toolArgs.report_id || toolArgs.id;
+            const report = adapterGetDiagnosticById(reportId);
+            if (!report) {
+              return {
+                status: 404,
+                body: {
+                  jsonrpc: "2.0",
+                  id: rpcId,
+                  error: { code: -32004, message: `Diagnostic report not found: ${reportId}` }
+                }
+              };
+            }
+            return {
+              status: 200,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                result: {
+                  content: [{
+                    type: "text",
+                    text: JSON.stringify({ status: "OK", report })
+                  }]
+                }
+              }
+            };
+          }
+
+          if (toolName === "vox_list_issues") {
+            const res = adapterListIssues(toolArgs);
+            return {
+              status: 200,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                result: {
+                  content: [{
+                    type: "text",
+                    text: JSON.stringify(res)
+                  }]
+                }
+              }
+            };
+          }
+
+          if (toolName === "vox_get_issue") {
+            const issueId = toolArgs.issue_id !== undefined ? toolArgs.issue_id : toolArgs.id;
+            const issue = adapterGetIssueById(issueId);
+            if (!issue) {
+              return {
+                status: 404,
+                body: {
+                  jsonrpc: "2.0",
+                  id: rpcId,
+                  error: { code: -32004, message: `Issue not found: #${issueId}` }
+                }
+              };
+            }
+            return {
+              status: 200,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                result: {
+                  content: [{
+                    type: "text",
+                    text: JSON.stringify({ status: "OK", issue })
+                  }]
+                }
+              }
+            };
+          }
+
+          if (toolName === "vox_propose_status_change") {
+            const issue = STAGING_SYNTHETIC_ISSUES.find(i => i.issueId === toolArgs.issue_id);
+            if (!issue) {
+              return {
+                status: 404,
+                body: {
+                  jsonrpc: "2.0",
+                  id: rpcId,
+                  error: { code: -32004, message: `Issue not found: #${toolArgs.issue_id}` }
+                }
+              };
+            }
+
+            if (toolArgs.expected_revision !== issue.revision) {
+              return {
+                status: 409,
+                body: {
+                  jsonrpc: "2.0",
+                  id: rpcId,
+                  error: {
+                    code: -32005,
+                    message: `CAS_CONFLICT: Issue #${issue.issueId} revision is ${issue.revision}, but proposal expected ${toolArgs.expected_revision}.`
+                  }
+                }
+              };
+            }
+
+            const proposal = {
+              dry_run: true,
+              issue_id: issue.issueId,
+              current_status: issue.status,
+              proposed_status: toolArgs.new_status,
+              expected_revision: toolArgs.expected_revision,
+              next_revision: issue.revision + 1,
+              reason: sanitizePii(toolArgs.reason || ""),
+              evidence_ref: sanitizePii(toolArgs.evidence_ref || ""),
+              action: "PROPOSAL_VALIDATED_NO_MUTATION"
+            };
+
+            return {
+              status: 200,
+              body: {
+                jsonrpc: "2.0",
+                id: rpcId,
+                result: {
+                  content: [{
+                    type: "text",
+                    text: JSON.stringify(proposal, null, 2)
+                  }]
+                }
+              }
+            };
+          }
+
+          return {
+            status: 404,
+            body: {
+              jsonrpc: "2.0",
+              id: rpcId,
+              error: { code: -32601, message: `Tool not found or unsupported: ${toolName}` }
+            }
+          };
+        }
+
+        return {
+          status: 400,
+          body: {
+            jsonrpc: "2.0",
+            id: rpcId,
+            error: { code: -32601, message: `Method not supported: ${rpcMethod}` }
+          }
+        };
+      };
+
+      if (Array.isArray(payload)) {
+        const responses = payload.map(handleSingleRpc).filter(r => r.body !== null).map(r => r.body);
+        if (responses.length === 0) {
+          return new Response(null, { status: 202, headers: { "MCP-Protocol-Version": rawProtocol } });
+        }
+        return buildJsonResponse(responses, 200, { "MCP-Protocol-Version": rawProtocol });
       }
 
-      return buildJsonResponse({
-        jsonrpc: "2.0",
-        id: rpcId,
-        error: { code: -32601, message: `Method not supported: ${rpcMethod}` }
-      }, 400);
+      const singleRes = handleSingleRpc(payload);
+      if (singleRes.body === null) {
+        return new Response(null, { status: singleRes.status || 202, headers: { "MCP-Protocol-Version": rawProtocol } });
+      }
+      return buildJsonResponse(singleRes.body, singleRes.status, { "MCP-Protocol-Version": rawProtocol, ...(singleRes.headers || {}) });
     }
 
     // 8. Legacy SSE Transport (GET /sse)

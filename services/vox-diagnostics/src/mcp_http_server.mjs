@@ -670,17 +670,6 @@ export function createMcpHttpServer(options = {}) {
             id: null
           }));
         }
-        if (requestedHeaderVersion === "2024-11-05") {
-          res.writeHead(400);
-          return res.end(JSON.stringify({
-            jsonrpc: "2.0",
-            error: {
-              code: -32600,
-              message: "UNSUPPORTED_PROTOCOL_TRANSPORT: Protocol 2024-11-05 requires legacy SSE transport at endpoint /sse. Streamable HTTP is unsupported for 2024-11-05."
-            },
-            id: null
-          }));
-        }
         negotiatedVersion = requestedHeaderVersion;
       }
 
