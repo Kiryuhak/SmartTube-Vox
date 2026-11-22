@@ -480,6 +480,7 @@ export function createStagingWorker(defaultEnv = {}) {
           response_types_supported: ["code"],
           grant_types_supported: ["authorization_code", "refresh_token"],
           code_challenge_methods_supported: ["S256"],
+          authorization_response_iss_parameter_supported: true,
           token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
           scopes_supported: [
             "diagnostics.read",
@@ -765,7 +766,7 @@ export function createStagingWorker(defaultEnv = {}) {
           }
         }
 
-        return buildJsonResponse({ code, state: state || null }, 200);
+        return buildJsonResponse({ code, state: state || null, iss: url.origin }, 200);
       }
 
       // 4b. GitHub OAuth Callback Endpoint
@@ -915,9 +916,10 @@ export function createStagingWorker(defaultEnv = {}) {
           }
         }
 
-        // Build target redirect URL back to ChatGPT (redirect_uri)
+        // Build target redirect URL back to ChatGPT (redirect_uri) with RFC 9207 iss parameter
         const targetRedirectUrl = new URL(pendingRecord.redirectUri);
         targetRedirectUrl.searchParams.set("code", mcpAuthCode);
+        targetRedirectUrl.searchParams.set("iss", url.origin);
         if (pendingRecord.clientState) {
           targetRedirectUrl.searchParams.set("state", pendingRecord.clientState);
         }
@@ -930,6 +932,7 @@ export function createStagingWorker(defaultEnv = {}) {
             owner: `github:${ghUser.login}:${ghUser.id}`,
             redirect_uri: targetRedirectUrl.toString(),
             code: mcpAuthCode,
+            iss: url.origin,
             state: pendingRecord.clientState
           }, 200);
         }
@@ -1239,6 +1242,16 @@ export function createStagingWorker(defaultEnv = {}) {
       }
 
       // 7. MCP Streamable HTTP & SSE Messages Transport: POST /mcp or POST /messages
+      if ((pathname === "/mcp" || pathname === "/messages") && method === "GET") {
+        return new Response(null, {
+          status: 405,
+          headers: {
+            "Allow": "POST",
+            "Access-Control-Allow-Origin": "*"
+          }
+        });
+      }
+
       if ((pathname === "/mcp" || pathname === "/messages") && method === "POST") {
         const authHeader = request.headers.get("authorization") || "";
         const match = authHeader.match(/^Bearer\s+(.+)$/i);
