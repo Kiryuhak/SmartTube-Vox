@@ -7,10 +7,26 @@
   "compatibility_flags": [
     "nodejs_compat"
   ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OAUTH_STORAGE",
+        "class_name": "StagingOAuthDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "StagingOAuthDurableObject"
+      ]
+    }
+  ],
   "vars": {
     "ENVIRONMENT": "staging",
     "READ_ONLY_MODE": "true",
-    "OWNER_GATE_B_STATUS": "PREPARED_NOT_DEPLOYED",
+    "OWNER_GATE_B_STATUS": "OWNER_GATE_B_AUTHORIZED_CONDITIONAL",
     "WRITE_GATE_ENFORCED": "true",
     "ALLOW_PRODUCTION_MUTATION": "false",
     "NO_PROD_D1": "true",
