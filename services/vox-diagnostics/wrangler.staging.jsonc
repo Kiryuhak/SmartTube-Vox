@@ -37,8 +37,8 @@
     "OWNER_AUTH_PROVIDER": "github",
     "OWNER_GITHUB_USER_ID": "51201790",
     "OWNER_GITHUB_LOGIN": "Kiryuhak",
-    "ALLOWED_CLIENT_IDS": "chatgpt_custom_mcp_client,chatgpt-client,staging_dashboard_client,vox_mcp_client,staging_test_client_lr,staging_test_client_id,chatgpt-custom-mcp-client",
-    "ALLOWED_REDIRECT_URIS": "https://chatgpt.com/api/v1/plugins/oauth/callback,https://chat.openai.com/aip/callback,https://chatgpt.com/api/mcp/callback,http://localhost:8791/callback,http://localhost:8792/callback,https://staging.smarttube.app/oauth/callback"
+    "ALLOWED_CLIENT_IDS": "chatgpt_custom_mcp_client,chatgpt-client,staging_dashboard_client,vox_mcp_client,staging_test_client_lr,staging_test_client_id,chatgpt-custom-mcp-client,vox-chatgpt-mcp-staging",
+    "ALLOWED_REDIRECT_URIS": "https://chatgpt.com/connector_platform_oauth_redirect,https://chatgpt.com/api/v1/plugins/oauth/callback,https://chat.openai.com/aip/callback,https://chatgpt.com/api/mcp/callback,http://localhost:8791/callback,http://localhost:8792/callback,https://staging.smarttube.app/oauth/callback"
   },
   "observability": {
     "enabled": true

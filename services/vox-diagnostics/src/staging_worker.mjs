@@ -206,6 +206,51 @@ export async function doConsumePendingAuth(oauthStorage, state) {
   return record || null;
 }
 
+const stagingClients = new Map();
+
+export async function doStoreClient(oauthStorage, clientRecord) {
+  if (clientRecord && clientRecord.clientId) {
+    stagingClients.set(clientRecord.clientId, clientRecord);
+  }
+  if (!oauthStorage) return { ok: true, client: clientRecord };
+  if (typeof oauthStorage.storeClient === 'function') {
+    return await oauthStorage.storeClient(clientRecord);
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/store_client", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientRecord })
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || `DO_STORE_CLIENT_FAILED_${res.status}`);
+    }
+    return await res.json();
+  }
+  return { ok: true, client: clientRecord };
+}
+
+export async function doGetClient(oauthStorage, clientId) {
+  let record = stagingClients.get(clientId);
+  if (!oauthStorage) return record || null;
+  if (typeof oauthStorage.getClient === 'function') {
+    const doRec = await oauthStorage.getClient(clientId);
+    return doRec || record || null;
+  }
+  if (typeof oauthStorage.fetch === 'function') {
+    const res = await oauthStorage.fetch("http://do/get_client", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ clientId })
+    });
+    if (!res.ok) return record || null;
+    const data = await res.json().catch(() => ({ client: null }));
+    return data.client || record || null;
+  }
+  return record || null;
+}
+
 // Synthetic Staging Fixture Data (Zero production PII, zero production database)
 export const STAGING_SYNTHETIC_DIAGNOSTICS = [
   {
@@ -417,7 +462,6 @@ export function createStagingWorker(defaultEnv = {}) {
           scopes_supported: [
             "diagnostics.read",
             "issues.read",
-            "issues.propose",
             "offline_access"
           ],
           bearer_methods_supported: ["header"],
@@ -440,11 +484,61 @@ export function createStagingWorker(defaultEnv = {}) {
           scopes_supported: [
             "diagnostics.read",
             "issues.read",
-            "issues.propose",
             "offline_access"
           ],
           service_documentation: `${url.origin}/docs/oauth`
         });
+      }
+
+      // 3b. Authenticated OAuth Client Registration Endpoint (Option A: Staging DO Client Registry)
+      if (pathname === "/oauth/register_client" && method === "POST") {
+        const authHeader = request.headers.get("authorization") || "";
+        const adminHeader = request.headers.get("x-staging-admin-secret") || "";
+        const expectedSecret = STAGING_HMAC_SECRET;
+        const isAuthorized = authHeader === `Bearer ${expectedSecret}` || adminHeader === expectedSecret;
+        if (!isAuthorized) {
+          return buildJsonResponse({ error: "unauthorized", error_description: "Missing or invalid admin credentials" }, 401);
+        }
+
+        const body = await request.json().catch(() => ({}));
+        const { client_id, client_name, redirect_uris, allowed_scopes } = body;
+        if (!client_id || typeof client_id !== "string") {
+          return buildJsonResponse({ error: "invalid_request", error_description: "client_id must be a non-empty string" }, 400);
+        }
+        if (!Array.isArray(redirect_uris) || redirect_uris.length === 0) {
+          return buildJsonResponse({ error: "invalid_request", error_description: "redirect_uris must be a non-empty array of URIs" }, 400);
+        }
+
+        // Strict scheme and host validation for redirect_uris (no open redirect)
+        for (const rUri of redirect_uris) {
+          try {
+            const parsedUri = new URL(rUri);
+            const isLocal = parsedUri.hostname === "localhost" || parsedUri.hostname === "127.0.0.1";
+            if (!isLocal && parsedUri.protocol !== "https:") {
+              return buildJsonResponse({ error: "invalid_request", error_description: `redirect_uri '${rUri}' must use https:` }, 400);
+            }
+            if (!isLocal && !["chatgpt.com", "chat.openai.com", "staging.smarttube.app"].includes(parsedUri.hostname)) {
+              return buildJsonResponse({ error: "invalid_request", error_description: `redirect_uri domain '${parsedUri.hostname}' is not authorized` }, 400);
+            }
+          } catch (_) {
+            return buildJsonResponse({ error: "invalid_request", error_description: `Malformed redirect_uri '${rUri}'` }, 400);
+          }
+        }
+
+        const clientRecord = {
+          clientId: client_id,
+          clientName: client_name || client_id,
+          redirectUris: redirect_uris,
+          allowedScopes: allowed_scopes || ["diagnostics.read", "issues.read", "offline_access"],
+          tokenEndpointAuthMethod: "none"
+        };
+
+        await doStoreClient(oauthStorage, clientRecord);
+
+        return buildJsonResponse({
+          status: "registered",
+          client: clientRecord
+        }, 201);
       }
 
       // 4. OAuth 2.1 Authorize Endpoint
@@ -479,31 +573,59 @@ export function createStagingWorker(defaultEnv = {}) {
           return buildJsonResponse({ error: "invalid_request", error_description: "Missing required redirect_uri" }, 400);
         }
 
-        // Client & Redirect Allowlist Validation (ID12)
-        const allowedClients = effectiveEnv.ALLOWED_CLIENT_IDS
-          ? effectiveEnv.ALLOWED_CLIENT_IDS.split(/[,\s]+/).filter(Boolean)
-          : ["chatgpt_custom_mcp_client", "chatgpt-client", "staging_dashboard_client", "vox_mcp_client", "staging_test_client_lr", "staging_test_client_id", "chatgpt-custom-mcp-client"];
-        if (!allowedClients.includes(client_id)) {
+        // Client & Redirect Allowlist Validation (ID12) - DO Client Registry (Option A) with Env Fallback
+        let clientRecord = null;
+        if (oauthStorage) {
+          try {
+            clientRecord = await doGetClient(oauthStorage, client_id);
+          } catch (_) {}
+        }
+
+        let isClientAllowed = false;
+        let allowedRedirectUris = [];
+
+        if (clientRecord) {
+          isClientAllowed = true;
+          allowedRedirectUris = clientRecord.redirectUris || [];
+        } else {
+          const allowedClients = effectiveEnv.ALLOWED_CLIENT_IDS
+            ? effectiveEnv.ALLOWED_CLIENT_IDS.split(/[,\s]+/).filter(Boolean)
+            : ["chatgpt_custom_mcp_client", "chatgpt-client", "staging_dashboard_client", "vox_mcp_client", "staging_test_client_lr", "staging_test_client_id", "chatgpt-custom-mcp-client", "vox-chatgpt-mcp-staging"];
+          if (allowedClients.includes(client_id)) {
+            isClientAllowed = true;
+            allowedRedirectUris = effectiveEnv.ALLOWED_REDIRECT_URIS
+              ? effectiveEnv.ALLOWED_REDIRECT_URIS.split(/[,\s]+/).filter(Boolean)
+              : [
+                  "https://chatgpt.com/connector_platform_oauth_redirect",
+                  "https://chatgpt.com/api/v1/plugins/oauth/callback",
+                  "https://chat.openai.com/aip/callback",
+                  "https://chatgpt.com/api/mcp/callback",
+                  "http://localhost:8791/callback",
+                  "http://localhost:8792/callback",
+                  "https://staging.smarttube.app/oauth/callback"
+                ];
+          }
+        }
+
+        if (!isClientAllowed) {
           return buildJsonResponse({
             error: "invalid_request",
             error_description: `client_id '${client_id}' is not in trusted client allowlist`
           }, 400);
         }
 
-        const allowedRedirectUris = effectiveEnv.ALLOWED_REDIRECT_URIS
-          ? effectiveEnv.ALLOWED_REDIRECT_URIS.split(/[,\s]+/).filter(Boolean)
-          : [
-              "https://chatgpt.com/api/v1/plugins/oauth/callback",
-              "https://chat.openai.com/aip/callback",
-              "https://chatgpt.com/api/mcp/callback",
-              "http://localhost:8791/callback",
-              "http://localhost:8792/callback",
-              "https://staging.smarttube.app/oauth/callback"
-            ];
         if (!allowedRedirectUris.includes(redirect_uri)) {
           return buildJsonResponse({
             error: "invalid_request",
-            error_description: `redirect_uri '${redirect_uri}' is not in authorized redirect allowlist`
+            error_description: `redirect_uri '${redirect_uri}' is not in authorized redirect allowlist for client '${client_id}'`
+          }, 400);
+        }
+
+        // Scope validation: Reject issues.propose explicitly (ID12)
+        if (scope && scope.includes("issues.propose")) {
+          return buildJsonResponse({
+            error: "invalid_scope",
+            error_description: "Scope 'issues.propose' is not permitted for staging read-only MCP pilot"
           }, 400);
         }
 

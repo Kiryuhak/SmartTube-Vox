@@ -37,7 +37,44 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
     this.tokens = new Map();
     this.refreshTokens = new Map();
     this.pendingAuths = new Map();
+    this.clients = new Map();
     this.failClosedMode = false; // For failure injection (LR14)
+
+    // Pre-populate trusted default clients (Option A: Pre-registered MCP client for ChatGPT)
+    const defaultClients = [
+      {
+        clientId: "chatgpt-custom-mcp-client",
+        clientName: "ChatGPT Custom MCP Client",
+        tokenEndpointAuthMethod: "none",
+        allowedScopes: ["diagnostics.read", "issues.read", "offline_access"],
+        redirectUris: [
+          "https://chatgpt.com/connector_platform_oauth_redirect",
+          "https://chatgpt.com/api/v1/plugins/oauth/callback",
+          "https://chat.openai.com/aip/callback",
+          "https://chatgpt.com/api/mcp/callback",
+          "http://localhost:8791/callback",
+          "http://localhost:8792/callback",
+          "https://staging.smarttube.app/oauth/callback"
+        ],
+        createdAt: 1700000000000
+      },
+      {
+        clientId: "vox-chatgpt-mcp-staging",
+        clientName: "SmartTube VOX ChatGPT Staging Client",
+        tokenEndpointAuthMethod: "none",
+        allowedScopes: ["diagnostics.read", "issues.read", "offline_access"],
+        redirectUris: [
+          "https://chatgpt.com/connector_platform_oauth_redirect",
+          "https://chatgpt.com/api/v1/plugins/oauth/callback",
+          "https://chat.openai.com/aip/callback",
+          "https://chatgpt.com/api/mcp/callback"
+        ],
+        createdAt: 1700000000000
+      }
+    ];
+    for (const c of defaultClients) {
+      this.clients.set(c.clientId, c);
+    }
   }
 
   /**
@@ -580,6 +617,70 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
   }
 
   /**
+   * Atomically register or update an OAuth client configuration in the Durable Object.
+   * @param {object} clientRecord
+   * @param {string} clientRecord.clientId
+   * @param {string} [clientRecord.clientName]
+   * @param {string[]} clientRecord.redirectUris
+   * @param {string[]} [clientRecord.allowedScopes]
+   * @param {string} [clientRecord.tokenEndpointAuthMethod]
+   */
+  async storeClient(clientRecord) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+    if (!clientRecord || !clientRecord.clientId || typeof clientRecord.clientId !== 'string') {
+      throw new Error("INVALID_CLIENT_ID: clientId must be a non-empty string");
+    }
+    if (!Array.isArray(clientRecord.redirectUris) || clientRecord.redirectUris.length === 0) {
+      throw new Error("INVALID_REDIRECT_URIS: redirectUris must be a non-empty array");
+    }
+
+    const record = {
+      clientId: clientRecord.clientId,
+      clientName: clientRecord.clientName || clientRecord.clientId,
+      redirectUris: clientRecord.redirectUris,
+      allowedScopes: clientRecord.allowedScopes || ["diagnostics.read", "issues.read", "offline_access"],
+      tokenEndpointAuthMethod: clientRecord.tokenEndpointAuthMethod || "none",
+      createdAt: clientRecord.createdAt || Date.now(),
+      updatedAt: Date.now()
+    };
+
+    this.clients.set(record.clientId, record);
+    if (this.storage) {
+      try {
+        await this.storage.put("client:" + record.clientId, record);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_PUT_FAILED: ${err.message}`);
+      }
+    }
+    return { ok: true, client: record };
+  }
+
+  /**
+   * Retrieve a registered OAuth client from Durable Object storage.
+   * @param {string} clientId
+   * @returns {Promise<object|null>}
+   */
+  async getClient(clientId) {
+    if (this.failClosedMode) {
+      throw new Error("SIMULATED_DO_STORAGE_FAILURE: Durable Object storage unavailable");
+    }
+    let record = this.clients.get(clientId);
+    if (!record && this.storage) {
+      try {
+        record = await this.storage.get("client:" + clientId);
+      } catch (err) {
+        throw new Error(`DO_STORAGE_GET_FAILED: ${err.message}`);
+      }
+      if (record) {
+        this.clients.set(clientId, record);
+      }
+    }
+    return record || null;
+  }
+
+  /**
    * HTTP Dispatch handler for Durable Object (invocable via stub.fetch(request)).
    * @param {Request} request
    * @returns {Promise<Response>}
@@ -656,6 +757,24 @@ export class StagingOAuthDurableObject extends BaseDurableObject {
         const body = await request.json();
         const record = await this.consumePendingAuth(body.state);
         return new Response(JSON.stringify({ record }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/store_client" && request.method === "POST") {
+        const body = await request.json();
+        const res = await this.storeClient(body.clientRecord);
+        return new Response(JSON.stringify(res), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+
+      if (pathname === "/get_client" && request.method === "POST") {
+        const body = await request.json();
+        const client = await this.getClient(body.clientId);
+        return new Response(JSON.stringify({ client }), {
           status: 200,
           headers: { "Content-Type": "application/json" }
         });
