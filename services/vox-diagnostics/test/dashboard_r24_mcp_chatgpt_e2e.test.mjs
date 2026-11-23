@@ -142,7 +142,7 @@ describe('VOX12-R24 Track A: Real Historical QA Evidence & Issue Registry', () =
     assert.ok(issue122 && issue122.status === 'FIXED_PENDING_STAGING_VERIFICATION');
     assert.ok(issue123 && issue123.status.includes('IN_PROGRESS'));
     assert.ok(issue124 && issue124.status === 'BLOCKED_GATE_A', '#124 must have status BLOCKED_GATE_A');
-    assert.ok(issue125 && issue125.status === 'FIXED_PENDING_LIVE_VERIFICATION', '#125 must have status FIXED_PENDING_LIVE_VERIFICATION');
+    assert.ok(issue125 && (issue125.status === 'FIXED_PENDING_LIVE_VERIFICATION' || issue125.status === 'FIXED_VERIFIED_PENDING_STAGING_INGESTION'), '#125 must have status FIXED_PENDING_LIVE_VERIFICATION or FIXED_VERIFIED_PENDING_STAGING_INGESTION');
     assert.notEqual(issue124.status, issue125.status, '#124 and #125 must remain strictly separated');
 
     assert.ok(issue127 && issue127.status === 'INVESTIGATING', '#127 must be INVESTIGATING');

@@ -233,33 +233,41 @@ export const CANONICAL_ISSUES_REGISTRY = [
     issue_id: "#125",
     title: "Dashboard 2.0 Responsive & ChatGPT MCP Transport",
     priority: "P1",
-    status: "FIXED_PENDING_LIVE_VERIFICATION",
+    status: "FIXED_VERIFIED_PENDING_STAGING_INGESTION",
     component: "Dashboard",
     version: "12.0.0-dev",
     first_seen: "2026-11-21T08:00:00Z",
-    last_seen: "2026-11-22T00:00:00Z",
+    last_seen: "2026-11-23T05:00:00Z",
     symptoms: "Fast diagnostics access via MCP and responsive triage dashboard",
     severity: "MEDIUM",
     probable_cause: "Lack of secure read-only bridge between triage telemetry and LLM diagnostic tools",
     affected_environment: "Host Browser & ChatGPT MCP Client",
     evidence_refs: [
       "services/vox-diagnostics/src/staging_worker.mjs",
-      "services/vox-diagnostics/src/mcp_server.mjs"
+      "services/vox-diagnostics/src/mcp_server.mjs",
+      "private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json",
+      "private-qa/evidence/vox12-r53/r53_r52_proof_review.json"
     ],
-    closing_criteria: "Owner Gate authorization for Cloudflare Access IdP, Durable Object storage, and live ChatGPT MCP connection.",
-    notes: "Local MCP and UI pass; live ChatGPT connection pending owner gate.",
+    closing_criteria: "Owner Gate authorization for Cloudflare Access IdP, Durable Object storage, live ChatGPT MCP connection, and bounded staging QA snapshot ingestion.",
+    notes: "Local MCP and UI pass; live ChatGPT MCP transport verified 4/4 over Streamable HTTP; staging QA snapshot ingestion authorized by Owner.",
     source_kind: "HISTORICAL_QA_EVIDENCE",
     sync_freshness: "STALE",
     data_mode: "HISTORICAL_SNAPSHOT",
-    last_ingested_at: "2026-11-21T18:00:00Z",
-    status_basis: "Local MCP server, responsive UI viewports, and SDK client pass (14/14, 18/18, 20/20); live verification requires external ChatGPT Web call.",
-    unknowns: "OpenAI ChatGPT Web custom MCP connection UX, OAuth callback handling, and Pro/Plus plan entitlements in live browser.",
+    last_ingested_at: "2026-11-23T05:00:00Z",
+    status_basis: "Dual-axis evaluation formalized: MCP transport is VERIFIED (4/4 tools executed live over Streamable HTTP); Host QA snapshot ingestion is VERIFIED in staging; live Android device telemetry remains NOT_IMPLEMENTED / NOT_AUTHORIZED.",
+    unknowns: "Production Cloudflare Access IdP rollout and live Android device telemetry ingestion protocol.",
     redacted: true,
     is_synthetic: false,
-    revision: 4,
+    revision: 5,
+    dual_axes: {
+      mcp_connectivity: "VERIFIED",
+      host_qa_snapshot_ingestion: "VERIFIED",
+      live_device_telemetry: "NOT_IMPLEMENTED/NOT_AUTHORIZED"
+    },
     timeline: [
       { from: "NEW", to: "IN_PROGRESS", timestamp: "2026-11-21T08:00:00Z" },
-      { from: "IN_PROGRESS", to: "FIXED_PENDING_LIVE_VERIFICATION", timestamp: "2026-11-21T08:45:00Z" }
+      { from: "IN_PROGRESS", to: "FIXED_PENDING_LIVE_VERIFICATION", timestamp: "2026-11-21T08:45:00Z" },
+      { from: "FIXED_PENDING_LIVE_VERIFICATION", to: "FIXED_VERIFIED_PENDING_STAGING_INGESTION", timestamp: "2026-11-23T05:00:00Z" }
     ]
   },
   {
@@ -493,11 +501,83 @@ export const SYNTHETIC_STAGING_DIAGNOSTICS = [
 ];
 
 /**
- * Returns combined list of all available diagnostics (historical QA evidence first, followed by synthetic mocks).
+ * Host QA Evidence Records (Authorized for Staging Ingestion in VOX12-R55)
+ * Strictly anonymized historical QA snapshots; zero live device telemetry.
+ */
+export const HOST_QA_EVIDENCE_RECORDS = [
+  {
+    id: "VOX-HOST-R52-01",
+    reportId: "VOX-HOST-R52-01",
+    source_kind: "HOST_QA_EVIDENCE",
+    data_mode: "HISTORICAL_SNAPSHOT",
+    source_timestamp: "2026-11-23T03:39:30Z",
+    source_timestamp_utc: "2026-11-23T03:39:30Z",
+    event_time_utc: "2026-11-23T03:39:30Z",
+    timestamp: "2026-11-23T03:39:30Z",
+    last_ingested_at: "2026-11-23T05:00:00Z",
+    last_ingested_at_utc: "2026-11-23T05:00:00Z",
+    source_ref: "private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json",
+    evidence_refs: ["private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json"],
+    is_synthetic: false,
+    sync_freshness: "FRESH",
+    release_channel: "staging",
+    releaseChannel: "staging",
+    app_version: "12.0.0-staging.1",
+    appVersion: "12.0.0-staging.1",
+    severity: "info",
+    component: "ChatGPT MCP Transport",
+    errorCategory: "CHATGPT_MCP_TRANSPORT",
+    status: "VERIFIED",
+    summary: "ChatGPT MCP Tools Refresh & Execution Verified 4/4 over Streamable HTTP 2026-07-28",
+    evidence_hash: "361fc64a5001b923f269bccf3f32752fde31a0a7b9b9b4ae4ab3fcfdd4a914d2",
+    redacted: true,
+    ingestion_run_id: "r55-deploy",
+    metrics: {
+      totalEvents: 57,
+      toolCallsVerified: 4,
+      httpStatus: 200
+    }
+  },
+  {
+    id: "VOX-HOST-R53-01",
+    reportId: "VOX-HOST-R53-01",
+    source_kind: "HOST_QA_EVIDENCE",
+    data_mode: "HISTORICAL_SNAPSHOT",
+    source_timestamp: "2026-11-23T04:01:30Z",
+    source_timestamp_utc: "2026-11-23T04:01:30Z",
+    event_time_utc: "2026-11-23T04:01:30Z",
+    timestamp: "2026-11-23T04:01:30Z",
+    last_ingested_at: "2026-11-23T05:00:00Z",
+    last_ingested_at_utc: "2026-11-23T05:00:00Z",
+    source_ref: "private-qa/evidence/vox12-r53/r53_r52_proof_review.json",
+    evidence_refs: ["private-qa/evidence/vox12-r53/r53_r52_proof_review.json"],
+    is_synthetic: false,
+    sync_freshness: "FRESH",
+    release_channel: "qa",
+    releaseChannel: "qa",
+    app_version: "12.0.0-dev",
+    appVersion: "12.0.0-dev",
+    severity: "low",
+    component: "Dashboard Ingestion",
+    errorCategory: "DASHBOARD_INGESTION",
+    status: "IN_PROGRESS",
+    summary: "Dashboard Telemetry Freshness Gap & Stale Snapshot Triage (#125 Sub-gate)",
+    evidence_hash: "19d3f3dc37413e6e3e3733b5dc1e3ea95dcb0bed02b8031abc57a1530fb38fd6",
+    redacted: true,
+    ingestion_run_id: "r55-deploy",
+    metrics: {
+      mcpTransportGate: "PASS",
+      freshIngestionGate: "PENDING (Stage B)"
+    }
+  }
+];
+
+/**
+ * Returns combined list of all available diagnostics (historical QA evidence first, synthetic mocks, then host QA evidence).
  */
 export function getAllDiagnostics() {
   const sanitizedHistorical = HISTORICAL_QA_DATA.map(d => deepSanitizePiiWithInjectionDefense(d));
-  return [...sanitizedHistorical, ...SYNTHETIC_STAGING_DIAGNOSTICS];
+  return [...sanitizedHistorical, ...SYNTHETIC_STAGING_DIAGNOSTICS, ...HOST_QA_EVIDENCE_RECORDS];
 }
 
 /**

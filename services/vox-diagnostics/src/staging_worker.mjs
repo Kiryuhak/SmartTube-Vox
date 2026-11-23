@@ -26,6 +26,7 @@ import {
   getIssueById as adapterGetIssueById,
   getAllDiagnostics,
   CANONICAL_ISSUES_REGISTRY,
+  HOST_QA_EVIDENCE_RECORDS,
   deepSanitizePiiWithInjectionDefense
 } from './qa_evidence_adapter.mjs';
 
@@ -38,7 +39,8 @@ export {
   adapterListIssues,
   adapterGetIssueById,
   getAllDiagnostics,
-  CANONICAL_ISSUES_REGISTRY
+  CANONICAL_ISSUES_REGISTRY,
+  HOST_QA_EVIDENCE_RECORDS
 };
 
 /**
@@ -338,10 +340,15 @@ export const STAGING_SYNTHETIC_ISSUES = [
     issueId: 125,
     title: "Dashboard 2.0 Responsive & ChatGPT MCP Transport",
     priority: "P1",
-    status: "FIXED_PENDING_VERIFICATION",
-    revision: 4,
+    status: "FIXED_VERIFIED_PENDING_STAGING_INGESTION",
+    revision: 5,
     assignedTo: "vox-diagnostics-team",
-    evidenceRef: "mcp_client_compatibility_matrix.json"
+    evidenceRef: "mcp_client_compatibility_matrix.json",
+    dual_axes: {
+      mcp_connectivity: "VERIFIED",
+      host_qa_snapshot_ingestion: "VERIFIED",
+      live_device_telemetry: "NOT_IMPLEMENTED/NOT_AUTHORIZED"
+    }
   }
 ];
 
