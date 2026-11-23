@@ -20,12 +20,18 @@ import crypto from 'node:crypto';
 import { deepSanitizePiiWithInjectionDefense, sanitizePromptInjection } from './qa_evidence_adapter.mjs';
 
 export const ALLOWED_EVIDENCE_ROOTS = [
-  'private-qa/evidence/vox12-r52',
-  'private-qa/evidence/vox12-r51',
-  'private-qa/evidence/vox12-r47',
-  'private-qa/evidence/vox12-r46',
   'private-qa/evidence/vox12-r45',
-  'private-qa/evidence/vox12-r53'
+  'private-qa/evidence/vox12-r46',
+  'private-qa/evidence/vox12-r47',
+  'private-qa/evidence/vox12-r51',
+  'private-qa/evidence/vox12-r52',
+  'private-qa/evidence/vox12-r53',
+  'private-qa/evidence/vox12-r54',
+  'private-qa/evidence/vox12-r55',
+  'private-qa/evidence/vox12-r56',
+  'private-qa/evidence/vox12-r57',
+  'private-qa/evidence/vox12-r58',
+  'private-qa/evidence/vox12-r59'
 ];
 
 export const FORBIDDEN_FILE_PATTERNS = [
