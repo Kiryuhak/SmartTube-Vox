@@ -118,6 +118,11 @@ export function parseAndSanitizeQaEvidence(baseDir, relativePath, options = {}) 
     throw new Error(`NOT_A_FILE: Evidence path '${relativePath}' is not a regular file`);
   }
 
+  // File size guard (max 5 MB)
+  if (stat.size > 5 * 1024 * 1024) {
+    throw new Error(`FILE_TOO_LARGE: Evidence file '${relativePath}' exceeds 5MB size limit (${stat.size} bytes)`);
+  }
+
   const rawContent = fs.readFileSync(fullPath, 'utf8');
   const evidenceHash = computeSha256(rawContent);
 
@@ -178,6 +183,8 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
         importedReports.push({
           id: 'VOX-HOST-R52-01',
           source_kind: 'HOST_QA_EVIDENCE',
+          data_mode: 'HISTORICAL_SNAPSHOT',
+          source_timestamp_utc: eventTime,
           event_time_utc: eventTime,
           last_ingested_at_utc: nowIso,
           source_ref: normalizedPath,
@@ -204,6 +211,8 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
         importedReports.push({
           id: 'VOX-HOST-R53-01',
           source_kind: 'HOST_QA_EVIDENCE',
+          data_mode: 'HISTORICAL_SNAPSHOT',
+          source_timestamp_utc: eventTime,
           event_time_utc: eventTime,
           last_ingested_at_utc: nowIso,
           source_ref: normalizedPath,

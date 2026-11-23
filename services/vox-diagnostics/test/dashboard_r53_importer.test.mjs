@@ -85,6 +85,19 @@ test('VOX12-R53 Suite 1: Positive Importer Contracts & Sanity', async (t) => {
     assert.equal(run1.reports[0].id, 'VOX-HOST-R52-01');
     assert.equal(run1.reports[1].id, 'VOX-HOST-R53-01');
   });
+
+  await t.test('POS-06: Repeated identical files in scan list are suppressed with SKIPPED_DUPLICATE', () => {
+    const duplicatedFiles = [
+      'private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json',
+      'private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json'
+    ];
+    const res = buildHostQaSanitizedPreview(privateRepoRoot, duplicatedFiles, { runId: 'run-dup-test' });
+    assert.equal(res.total_imported, 1);
+    assert.equal(res.reports.length, 1);
+    assert.equal(res.audit_log.length, 2);
+    assert.equal(res.audit_log[0].action, 'IMPORTED_REPORT');
+    assert.equal(res.audit_log[1].action, 'SKIPPED_DUPLICATE');
+  });
 });
 
 test('VOX12-R53 Suite 2: Negative Security Rejection & Boundary Matrix', async (t) => {
@@ -158,6 +171,24 @@ test('VOX12-R53 Suite 2: Negative Security Rejection & Boundary Matrix', async (
     assert.throws(() => {
       parseAndSanitizeQaEvidence(tmpDir, 'private-qa/evidence/vox12-r53/symlink_attack.json');
     }, /SECURITY_REJECTION/);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await t.test('NEG-08: File exceeding 5MB limit throws FILE_TOO_LARGE', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vox-importer-test-'));
+    const evidenceDir = path.join(tmpDir, 'private-qa/evidence/vox12-r53');
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    const largeFile = path.join(evidenceDir, 'large.json');
+    // Allocate a buffer slightly over 5MB
+    const fd = fs.openSync(largeFile, 'w');
+    fs.writeSync(fd, '{"content":"');
+    fs.ftruncateSync(fd, 5 * 1024 * 1024 + 100);
+    fs.closeSync(fd);
+
+    assert.throws(() => {
+      parseAndSanitizeQaEvidence(tmpDir, 'private-qa/evidence/vox12-r53/large.json');
+    }, /FILE_TOO_LARGE/);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
