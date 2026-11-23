@@ -13,7 +13,9 @@ Validates:
 
 import os
 import sys
+import glob
 import json
+import shutil
 import zipfile
 import hashlib
 import argparse
@@ -30,6 +32,24 @@ APKSIGNER_CANDIDATES = [
 ]
 
 def find_apksigner():
+    which = shutil.which("apksigner")
+    if which and os.path.exists(which):
+        return which
+
+    sdk_roots = [
+        os.environ.get("ANDROID_HOME", ""),
+        os.environ.get("ANDROID_SDK_ROOT", ""),
+        os.path.expanduser("~/Android/Sdk"),
+        "/usr/lib/android-sdk",
+        "/home/kirill/Android/Sdk"
+    ]
+    for root in sdk_roots:
+        if root and os.path.isdir(root):
+            matches = glob.glob(os.path.join(root, "build-tools", "*", "apksigner"))
+            if matches:
+                matches.sort(reverse=True)
+                return matches[0]
+
     for p in APKSIGNER_CANDIDATES:
         if os.path.exists(p):
             return p
@@ -124,7 +144,7 @@ def validate_apk_file(apk_path, expected_signer=EXPECTED_SIGNER):
 
     return report
 
-def validate_manifest(manifest_path, channel, apk_info=None, prev_version_code=0):
+def validate_manifest(manifest_path, channel, apk_info=None, prev_version_code=0, target_abi=None, expected_signer=EXPECTED_SIGNER):
     report = {
         "check": f"manifest_validation_{channel}",
         "manifest_path": manifest_path,
@@ -166,35 +186,71 @@ def validate_manifest(manifest_path, channel, apk_info=None, prev_version_code=0
             report["error"] = "Manifest releaseStatus is revoked (Fail-Closed)"
             return report
 
+        if ver_code <= 0:
+            report["status"] = "FAIL"
+            report["error"] = f"Invalid versionCode progression: non-positive versionCode {ver_code}"
+            return report
+
         if pkg_name != EXPECTED_PKG:
             report["status"] = "FAIL"
             report["error"] = f"Package mismatch: expected {EXPECTED_PKG}, got {pkg_name}"
             return report
 
-        if channel == "stable" and m_channel != "stable":
+        if channel in ["stable", "beta"] and m_channel != channel:
             report["status"] = "FAIL"
-            report["error"] = f"Channel leak: stable validator received manifest with channel '{m_channel}'"
+            report["error"] = f"Channel leak: {channel} validator received manifest with channel '{m_channel}'"
             return report
 
-        if prev_version_code > 0 and ver_code <= prev_version_code:
-            report["status"] = "FAIL"
-            report["error"] = f"Monotonicity violation: candidate code {ver_code} <= previous {prev_version_code}"
-            return report
+        if prev_version_code > 0:
+            if ver_code < prev_version_code:
+                report["status"] = "FAIL"
+                report["error"] = f"Monotonicity violation (downgrade rejected): candidate versionCode {ver_code} < previous {prev_version_code}"
+                return report
+            elif ver_code == prev_version_code:
+                report["status"] = "FAIL"
+                report["error"] = f"Monotonicity violation (rollback/duplicate rejected): candidate versionCode {ver_code} == previous {prev_version_code}"
+                return report
 
         assets = data.get("assets", [])
         if not assets:
             report["status"] = "FAIL"
-            report["error"] = "Manifest contains no assets"
+            report["error"] = "Manifest contains no assets (Missing asset)"
             return report
+
+        # ABI check if target ABI requested
+        if target_abi:
+            supported = [
+                a for a in assets
+                if a.get("abi") == "universal"
+                or a.get("abi") == target_abi
+                or "universal" in a.get("name", "").lower()
+            ]
+            if not supported:
+                report["status"] = "FAIL"
+                report["error"] = f"Mismatched ABI: no compatible asset found for target ABI '{target_abi}'"
+                return report
 
         universal_found = False
         for a in assets:
             dl_url = a.get("downloadUrl", "")
+            if not dl_url:
+                report["status"] = "FAIL"
+                report["error"] = "Missing asset downloadUrl"
+                return report
+
             # URL host check
             if not any(h in dl_url for h in ALLOWED_HOSTS):
                 report["status"] = "FAIL"
                 report["error"] = f"Disallowed downloadUrl host in asset: {dl_url}"
                 return report
+
+            # Signing cert digest check in asset metadata
+            asset_cert = a.get("certificateSha256")
+            if asset_cert and expected_signer:
+                if asset_cert.strip().lower() != expected_signer.strip().lower():
+                    report["status"] = "FAIL"
+                    report["error"] = f"Signing certificate digest mismatch in asset metadata: expected {expected_signer}, got {asset_cert}"
+                    return report
 
             if "universal" in a.get("name", "").lower() or a.get("abi") == "universal":
                 universal_found = True
@@ -209,7 +265,8 @@ def validate_manifest(manifest_path, channel, apk_info=None, prev_version_code=0
                         report["status"] = "FAIL"
                         report["error"] = f"Size mismatch in manifest: manifest={a['sizeBytes']}, apk={expected_size}"
                         return report
-        if not universal_found:
+
+        if not universal_found and not target_abi:
             report["status"] = "FAIL"
             report["error"] = "No universal APK asset declared in manifest"
             return report
@@ -245,7 +302,7 @@ def simulate_channel_promotion_and_rollback(stable_manifest_path, candidate_mani
     return plan
 
 def run_validator(apk_path=None, stable_manifest=None, beta_manifest=None, legacy_manifest=None,
-                  channel="stable", prev_code=0, out_json=None):
+                  channel="stable", prev_code=0, target_abi=None, out_json=None):
     results = {
         "validator": "SmartTube VOX Release Validator (Track C)",
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -264,7 +321,7 @@ def run_validator(apk_path=None, stable_manifest=None, beta_manifest=None, legac
 
     if stable_manifest:
         apk_for_stable = apk_info if (channel in ["stable", "all"] and (not apk_path or "beta" not in os.path.basename(apk_path).lower())) else None
-        sm_res = validate_manifest(stable_manifest, "stable", apk_for_stable, prev_code)
+        sm_res = validate_manifest(stable_manifest, "stable", apk_for_stable, prev_code, target_abi=target_abi)
         results["gates"]["stable_manifest"] = sm_res["status"]
         results["stable_manifest_validation"] = sm_res
         if sm_res["status"] != "PASS":
@@ -272,14 +329,14 @@ def run_validator(apk_path=None, stable_manifest=None, beta_manifest=None, legac
 
     if beta_manifest:
         apk_for_beta = apk_info if (channel == "beta" or (apk_path and "beta" in os.path.basename(apk_path).lower())) else None
-        bm_res = validate_manifest(beta_manifest, "beta", apk_for_beta, prev_code)
+        bm_res = validate_manifest(beta_manifest, "beta", apk_for_beta, prev_code, target_abi=target_abi)
         results["gates"]["beta_manifest"] = bm_res["status"]
         results["beta_manifest_validation"] = bm_res
         if bm_res["status"] != "PASS":
             results["overall_verdict"] = bm_res["status"]
 
     if legacy_manifest:
-        lm_res = validate_manifest(legacy_manifest, "legacy", apk_info, prev_code)
+        lm_res = validate_manifest(legacy_manifest, "legacy", apk_info, prev_code, target_abi=target_abi)
         results["gates"]["legacy_manifest"] = lm_res["status"]
         results["legacy_manifest_validation"] = lm_res
         if lm_res["status"] != "PASS":
@@ -317,6 +374,7 @@ def main():
     parser.add_argument("--legacy-manifest", help="Path to smarttube_vox.json manifest")
     parser.add_argument("--channel", default="stable", choices=["stable", "beta", "all"])
     parser.add_argument("--prev-code", type=int, default=0, help="Previous versionCode baseline")
+    parser.add_argument("--target-abi", help="Target ABI to validate (e.g. armeabi-v7a, arm64-v8a)")
     parser.add_argument("--out-json", help="Path to save JSON report")
     parser.add_argument("--dry-run", action="store_true", default=True, help="Force dry-run mode (default True)")
 
@@ -328,6 +386,7 @@ def main():
         legacy_manifest=args.legacy_manifest,
         channel=args.channel,
         prev_code=args.prev_code,
+        target_abi=args.target_abi,
         out_json=args.out_json
     )
     print(json.dumps(res, indent=2, ensure_ascii=False))

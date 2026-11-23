@@ -6,6 +6,7 @@ Unit tests for VOX Release Validator (Track C).
 import os
 import sys
 import json
+import zipfile
 import unittest
 from unittest import mock
 import tempfile
@@ -171,7 +172,7 @@ class TestVoxReleaseValidator(unittest.TestCase):
         }
         lm_path = self.write_json("smarttube_vox.json", legacy_manifest)
 
-        report_path = os.path.join(OUTPUT_REPORT_DIR, "release_validator_report.json")
+        report_path = os.path.join(self.temp_dir, "release_validator_report.json")
         res = run_validator(
             apk_path=CANDIDATE_APK if os.path.exists(CANDIDATE_APK) else None,
             stable_manifest=sm_path,
@@ -194,8 +195,14 @@ class TestVoxReleaseValidator(unittest.TestCase):
         self.assertIn("error", res)
 
     def test_missing_apksigner_returns_blocked(self):
+        # Create a valid mock APK (> 10MB) so existence and ZIP checks pass
+        mock_apk = os.path.join(self.temp_dir, "mock_for_signer.apk")
+        with zipfile.ZipFile(mock_apk, "w") as zf:
+            zf.writestr("AndroidManifest.xml", b"mock manifest content")
+            zf.writestr("classes.dex", b"mock dex content")
+            zf.writestr("padding.dat", b"0" * (11 * 1024 * 1024))
         with mock.patch("vox_release_validator.find_apksigner", return_value=None):
-            res = validate_apk_file(CANDIDATE_APK)
+            res = validate_apk_file(mock_apk)
             self.assertEqual(res["status"], "BLOCKED")
             self.assertIn("apksigner not found", res["error"])
 
@@ -253,6 +260,114 @@ class TestVoxReleaseValidator(unittest.TestCase):
         res = validate_manifest(bad_json_path, "stable")
         self.assertEqual(res["status"], "FAIL")
         self.assertIn("invalid json", res["error"].lower())
+
+    # =========================================================================
+    # R63: Issue #122 Executable Contract Verification Suite (10 Cases)
+    # =========================================================================
+
+    def test_contract_01_valid_stable(self):
+        p = self.write_json("contract_valid_stable.json", self.valid_stable_manifest)
+        res = validate_manifest(p, channel="stable", prev_version_code=2446032)
+        self.assertEqual(res["status"], "PASS")
+
+    def test_contract_02_valid_beta(self):
+        p = self.write_json("contract_valid_beta.json", self.valid_beta_manifest)
+        res = validate_manifest(p, channel="beta", prev_version_code=2461014)
+        self.assertEqual(res["status"], "PASS")
+
+    def test_contract_03_downgrade_rejected(self):
+        downgrade_manifest = dict(self.valid_stable_manifest)
+        downgrade_manifest["versionCode"] = 2446000
+        p = self.write_json("contract_downgrade.json", downgrade_manifest)
+        res = validate_manifest(p, channel="stable", prev_version_code=2461014)
+        self.assertEqual(res["status"], "FAIL")
+        self.assertTrue(
+            "downgrade" in res["error"].lower() or "monotonicity" in res["error"].lower(),
+            f"Expected downgrade rejection, got: {res.get('error')}"
+        )
+
+    def test_contract_04_rollback_rejected(self):
+        rollback_manifest = dict(self.valid_stable_manifest)
+        rollback_manifest["versionCode"] = 2461014
+        p = self.write_json("contract_rollback.json", rollback_manifest)
+        res = validate_manifest(p, channel="stable", prev_version_code=2461014)
+        self.assertEqual(res["status"], "FAIL")
+        self.assertTrue(
+            "rollback" in res["error"].lower() or "monotonicity" in res["error"].lower() or "duplicate" in res["error"].lower(),
+            f"Expected rollback rejection, got: {res.get('error')}"
+        )
+
+    def test_contract_05_mismatched_abi_rejected(self):
+        abi_mismatch_manifest = dict(self.valid_stable_manifest)
+        abi_mismatch_manifest["assets"] = [
+            {
+                "name": "SmartTube_vot_arm64.apk",
+                "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.71/SmartTube_vot_arm64.apk",
+                "sizeBytes": self.apk_size,
+                "sha256": self.apk_sha256,
+                "certificateSha256": EXPECTED_SIGNER,
+                "abi": "arm64-v8a"
+            }
+        ]
+        p = self.write_json("contract_abi_mismatch.json", abi_mismatch_manifest)
+        res = validate_manifest(p, channel="stable", target_abi="armeabi-v7a")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("abi", res["error"].lower())
+
+    def test_contract_06_mismatched_sha256_rejected(self):
+        p = self.write_json("contract_sha_mismatch.json", self.valid_stable_manifest)
+        fake_apk_info = {
+            "status": "PASS",
+            "details": {
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                "size_bytes": self.apk_size
+            }
+        }
+        res = validate_manifest(p, channel="stable", apk_info=fake_apk_info)
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("sha-256 mismatch", res["error"].lower())
+
+    def test_contract_07_invalid_version_code_progression_rejected(self):
+        invalid_code_manifest = dict(self.valid_stable_manifest)
+        invalid_code_manifest["versionCode"] = 0
+        p = self.write_json("contract_invalid_code.json", invalid_code_manifest)
+        res = validate_manifest(p, channel="stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertTrue(
+            "versioncode" in res["error"].lower() or "invalid" in res["error"].lower() or "monotonicity" in res["error"].lower(),
+            f"Expected invalid versionCode rejection, got: {res.get('error')}"
+        )
+
+    def test_contract_08_mismatched_signing_cert_metadata_rejected(self):
+        bad_cert_manifest = dict(self.valid_stable_manifest)
+        bad_cert_manifest["assets"] = [
+            {
+                "name": "SmartTube_vot_universal.apk",
+                "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.71/SmartTube_vot_universal.apk",
+                "sizeBytes": self.apk_size,
+                "sha256": self.apk_sha256,
+                "certificateSha256": "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+                "abi": "universal"
+            }
+        ]
+        p = self.write_json("contract_bad_cert.json", bad_cert_manifest)
+        res = validate_manifest(p, channel="stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("certificate", res["error"].lower())
+
+    def test_contract_09_missing_asset_rejected(self):
+        missing_asset_manifest = dict(self.valid_stable_manifest)
+        missing_asset_manifest["assets"] = []
+        p = self.write_json("contract_missing_assets.json", missing_asset_manifest)
+        res = validate_manifest(p, channel="stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("asset", res["error"].lower())
+
+    def test_contract_10_mixed_channel_rejected(self):
+        p = self.write_json("contract_mixed_channel.json", self.valid_beta_manifest)
+        res = validate_manifest(p, channel="stable")
+        self.assertEqual(res["status"], "FAIL")
+        self.assertIn("channel", res["error"].lower())
 
 if __name__ == "__main__":
     unittest.main()
