@@ -38,7 +38,8 @@ describe('VOX12-R56 Suite 1: Candidate Revision 6 Semantics & Dual Axes', () => 
     const issue125 = getIssueById(125);
     assert.ok(issue125, 'Issue #125 must exist in registry');
     assert.equal(issue125.issueId, 125);
-    assert.equal(issue125.revision, 6, 'Must be candidate revision 6');
+    assert.equal(issue125.revision, 6, 'Must be revision 6');
+    assert.equal(issue125.is_candidate, false, 'is_candidate must be false upon deployment promotion to canonical revision 6');
     assert.equal(issue125.status, 'FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY');
   });
 

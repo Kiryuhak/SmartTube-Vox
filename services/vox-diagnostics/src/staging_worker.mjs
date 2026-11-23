@@ -342,6 +342,7 @@ export const STAGING_SYNTHETIC_ISSUES = [
     priority: "P1",
     status: "FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY",
     revision: 6,
+    is_candidate: false,
     assignedTo: "vox-diagnostics-team",
     evidenceRef: "mcp_client_compatibility_matrix.json",
     dual_axes: {

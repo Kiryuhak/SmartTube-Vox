@@ -260,7 +260,7 @@ export const CANONICAL_ISSUES_REGISTRY = [
     redacted: true,
     is_synthetic: false,
     revision: 6,
-    is_candidate: true,
+    is_candidate: false,
     dual_axes: {
       mcp_connectivity: "VERIFIED",
       host_qa_snapshot_ingestion: "VERIFIED",
