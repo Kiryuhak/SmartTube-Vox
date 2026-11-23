@@ -124,7 +124,7 @@ describe('VOX12-R25 Track A: Provenance Controls & Claims vs Evidence Verificati
     // Disambiguation: #124 (Account Retention) vs #125 (Dashboard MCP)
     assert.notEqual(issue124.issueId, issue125.issueId);
     assert.equal(issue124.status, 'BLOCKED_GATE_A');
-    assert.ok(issue125.status === 'FIXED_PENDING_LIVE_VERIFICATION' || issue125.status === 'FIXED_VERIFIED_PENDING_STAGING_INGESTION');
+    assert.ok(['FIXED_PENDING_LIVE_VERIFICATION', 'FIXED_VERIFIED_PENDING_STAGING_INGESTION', 'FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY'].includes(issue125.status));
     assert.notEqual(issue124.component, issue125.component);
 
     // Disambiguation: #127 (Playback Stalls) vs 4PDA #266 (Xiaomi OTA)

@@ -37,7 +37,9 @@ export const FORBIDDEN_FILE_PATTERNS = [
   /\.key$/i,
   /\.pem$/i,
   /\.p12$/i,
-  /\.sql$/i
+  /\.sql$/i,
+  /\.exe$/i,
+  /\.sh$/i
 ];
 
 /**

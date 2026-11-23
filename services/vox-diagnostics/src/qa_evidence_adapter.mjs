@@ -233,11 +233,11 @@ export const CANONICAL_ISSUES_REGISTRY = [
     issue_id: "#125",
     title: "Dashboard 2.0 Responsive & ChatGPT MCP Transport",
     priority: "P1",
-    status: "FIXED_VERIFIED_PENDING_STAGING_INGESTION",
+    status: "FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY",
     component: "Dashboard",
     version: "12.0.0-dev",
     first_seen: "2026-11-21T08:00:00Z",
-    last_seen: "2026-11-23T05:00:00Z",
+    last_seen: "2026-11-23T05:35:00Z",
     symptoms: "Fast diagnostics access via MCP and responsive triage dashboard",
     severity: "MEDIUM",
     probable_cause: "Lack of secure read-only bridge between triage telemetry and LLM diagnostic tools",
@@ -246,19 +246,21 @@ export const CANONICAL_ISSUES_REGISTRY = [
       "services/vox-diagnostics/src/staging_worker.mjs",
       "services/vox-diagnostics/src/mcp_server.mjs",
       "private-qa/evidence/vox12-r52/r52_live_refresh_success_trace.json",
-      "private-qa/evidence/vox12-r53/r53_r52_proof_review.json"
+      "private-qa/evidence/vox12-r53/r53_r52_proof_review.json",
+      "private-qa/evidence/vox12-r55/r55_live_deployment_verification.json"
     ],
-    closing_criteria: "Owner Gate authorization for Cloudflare Access IdP, Durable Object storage, live ChatGPT MCP connection, and bounded staging QA snapshot ingestion.",
-    notes: "Local MCP and UI pass; live ChatGPT MCP transport verified 4/4 over Streamable HTTP; staging QA snapshot ingestion authorized by Owner.",
+    closing_criteria: "Owner Gate authorization for Cloudflare Access IdP, Durable Object storage, live ChatGPT MCP connection, and live device telemetry ingestion pipeline.",
+    notes: "Local MCP and UI pass; live ChatGPT MCP transport verified 4/4 over Streamable HTTP; staging QA snapshot ingestion verified live in R55 (9 -> 11 diagnostics); live device telemetry remains strictly NOT_IMPLEMENTED / NOT_AUTHORIZED.",
     source_kind: "HISTORICAL_QA_EVIDENCE",
     sync_freshness: "STALE",
     data_mode: "HISTORICAL_SNAPSHOT",
     last_ingested_at: "2026-11-23T05:00:00Z",
-    status_basis: "Dual-axis evaluation formalized: MCP transport is VERIFIED (4/4 tools executed live over Streamable HTTP); Host QA snapshot ingestion is VERIFIED in staging; live Android device telemetry remains NOT_IMPLEMENTED / NOT_AUTHORIZED.",
+    status_basis: "Dual-axis evaluation formalized: MCP transport is VERIFIED (4/4 tools executed live over Streamable HTTP in R52); Host QA snapshot ingestion is VERIFIED on Cloudflare staging edge (VOX-HOST-R52-01 and VOX-HOST-R53-01 deployed in R55, Worker version 5e9e4091); live Android device telemetry remains strictly NOT_IMPLEMENTED / NOT_AUTHORIZED (gated until future milestone). Issue #125 must NOT be marked RESOLVED until live device telemetry is authorized, implemented, and verified.",
     unknowns: "Production Cloudflare Access IdP rollout and live Android device telemetry ingestion protocol.",
     redacted: true,
     is_synthetic: false,
-    revision: 5,
+    revision: 6,
+    is_candidate: true,
     dual_axes: {
       mcp_connectivity: "VERIFIED",
       host_qa_snapshot_ingestion: "VERIFIED",
@@ -267,7 +269,8 @@ export const CANONICAL_ISSUES_REGISTRY = [
     timeline: [
       { from: "NEW", to: "IN_PROGRESS", timestamp: "2026-11-21T08:00:00Z" },
       { from: "IN_PROGRESS", to: "FIXED_PENDING_LIVE_VERIFICATION", timestamp: "2026-11-21T08:45:00Z" },
-      { from: "FIXED_PENDING_LIVE_VERIFICATION", to: "FIXED_VERIFIED_PENDING_STAGING_INGESTION", timestamp: "2026-11-23T05:00:00Z" }
+      { from: "FIXED_PENDING_LIVE_VERIFICATION", to: "FIXED_VERIFIED_PENDING_STAGING_INGESTION", timestamp: "2026-11-23T05:00:00Z" },
+      { from: "FIXED_VERIFIED_PENDING_STAGING_INGESTION", to: "FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY", timestamp: "2026-11-23T05:35:00Z" }
     ]
   },
   {

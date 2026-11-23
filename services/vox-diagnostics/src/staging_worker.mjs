@@ -340,8 +340,8 @@ export const STAGING_SYNTHETIC_ISSUES = [
     issueId: 125,
     title: "Dashboard 2.0 Responsive & ChatGPT MCP Transport",
     priority: "P1",
-    status: "FIXED_VERIFIED_PENDING_STAGING_INGESTION",
-    revision: 5,
+    status: "FIXED_VERIFIED_PENDING_DEVICE_TELEMETRY",
+    revision: 6,
     assignedTo: "vox-diagnostics-team",
     evidenceRef: "mcp_client_compatibility_matrix.json",
     dual_axes: {
