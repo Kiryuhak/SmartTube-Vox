@@ -1372,25 +1372,55 @@ export function createStagingWorker(defaultEnv = {}) {
 
       const handleSingleRpc = (msg) => {
         const rpcId = msg && msg.id !== undefined ? msg.id : null;
-        const rpcMethod = msg ? msg.method : undefined;
+        const rpcMethod = (msg && msg.method) || request.headers.get("mcp-method") || undefined;
         const rpcParams = (msg && msg.params) || {};
 
-        // Method: server/discover
+        const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
+        const readOnlyTools = MCP_TOOLS_DEFINITIONS
+          .filter(def => allowedReadOnly.includes(def.name))
+          .map(def => ({
+            name: def.name,
+            description: def.description,
+            inputSchema: def.parameters,
+            readOnlyHint: true,
+            annotations: {
+              readOnlyHint: true
+            }
+          }));
+
+        // Method: server/discover (2026-07-28 stateless server discovery)
         if (rpcMethod === "server/discover") {
           return {
             status: 200,
+            headers: { "MCP-Protocol-Version": rawProtocol },
             body: {
               jsonrpc: "2.0",
               id: rpcId,
               result: {
+                resultType: "complete",
                 protocolVersion: rawProtocol,
+                supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
                 serverInfo: {
                   name: "vox-diagnostics-staging-worker",
                   version: "12.0.0-staging.1",
                   environment: "staging",
                   readOnly: true
                 },
-                capabilities: { tools: { listChanged: false } },
+                _meta: {
+                  "io.modelcontextprotocol/serverInfo": {
+                    name: "vox-diagnostics-staging-worker",
+                    version: "12.0.0-staging.1"
+                  }
+                },
+                capabilities: {
+                  tools: {
+                    listChanged: false
+                  }
+                },
+                tools: readOnlyTools,
+                instructions: "SmartTube VOX Diagnostics staging MCP server. Provides read-only access to synthetic diagnostics reports and known issues.",
+                ttlMs: 3600000,
+                cacheScope: "public",
                 supportedMethods: ["server/discover", "tools/list", "tools/call"]
               }
             }
@@ -1431,21 +1461,9 @@ export function createStagingWorker(defaultEnv = {}) {
 
         // Method: tools/list (Read-Only tools ONLY: diagnostics and issues queries)
         if (rpcMethod === "tools/list") {
-          const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
-          const readOnlyTools = MCP_TOOLS_DEFINITIONS
-            .filter(def => allowedReadOnly.includes(def.name))
-            .map(def => ({
-              name: def.name,
-              description: def.description,
-              inputSchema: def.parameters,
-              readOnlyHint: true,
-              annotations: {
-                readOnlyHint: true
-              }
-            }));
-
           return {
             status: 200,
+            headers: { "MCP-Protocol-Version": rawProtocol },
             body: {
               jsonrpc: "2.0",
               id: rpcId,

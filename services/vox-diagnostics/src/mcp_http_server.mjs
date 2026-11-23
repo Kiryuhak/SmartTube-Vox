@@ -732,21 +732,47 @@ export function createMcpHttpServer(options = {}) {
 
       // Stateless Discovery for 2026-07-28: server/discover
       if (method === "server/discover") {
+        const allowedReadOnly = ["vox_list_diagnostics", "vox_get_diagnostic", "vox_list_issues", "vox_get_issue"];
+        const readOnlyTools = MCP_TOOLS_DEFINITIONS
+          .filter(def => allowedReadOnly.includes(def.name))
+          .map(def => ({
+            name: def.name,
+            description: def.description,
+            inputSchema: def.parameters,
+            readOnlyHint: true,
+            annotations: {
+              readOnlyHint: true
+            }
+          }));
+
+        res.setHeader("MCP-Protocol-Version", "2026-07-28");
         res.writeHead(200);
         return res.end(JSON.stringify({
           jsonrpc: "2.0",
           id: rpcId,
           result: {
+            resultType: "complete",
             protocolVersion: "2026-07-28",
+            supportedVersions: SUPPORTED_PROTOCOL_VERSIONS,
             serverInfo: {
               name: "vox-diagnostics-mcp-server",
               version: "2.0.0"
+            },
+            _meta: {
+              "io.modelcontextprotocol/serverInfo": {
+                name: "vox-diagnostics-mcp-server",
+                version: "2.0.0"
+              }
             },
             capabilities: {
               tools: {
                 listChanged: false
               }
             },
+            tools: readOnlyTools,
+            instructions: "SmartTube VOX Diagnostics MCP Server provides read-only diagnostics reports and known issues for SmartTube VOX.",
+            ttlMs: 3600000,
+            cacheScope: "public",
             supportedMethods: ["server/discover", "tools/list", "tools/call"]
           }
         }));
