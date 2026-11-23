@@ -139,4 +139,26 @@ test('VOX12-R53 Suite 2: Negative Security Rejection & Boundary Matrix', async (
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  await t.test('NEG-06: Sibling directory prefix attack is strictly rejected', () => {
+    assert.throws(() => {
+      validateEvidencePath(privateRepoRoot, 'private-qa/evidence/vox12-r52-malicious/payload.json');
+    }, /DISALLOWED_SOURCE/);
+  });
+
+  await t.test('NEG-07: Symbolic link is rejected with SECURITY_REJECTION', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vox-importer-test-'));
+    const evidenceDir = path.join(tmpDir, 'private-qa/evidence/vox12-r53');
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    const realTarget = path.join(tmpDir, 'target.json');
+    fs.writeFileSync(realTarget, '{"valid": true}');
+    const symlinkPath = path.join(evidenceDir, 'symlink_attack.json');
+    fs.symlinkSync(realTarget, symlinkPath);
+
+    assert.throws(() => {
+      parseAndSanitizeQaEvidence(tmpDir, 'private-qa/evidence/vox12-r53/symlink_attack.json');
+    }, /SECURITY_REJECTION/);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 });

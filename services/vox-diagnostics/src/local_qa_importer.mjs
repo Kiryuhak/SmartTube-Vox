@@ -64,8 +64,8 @@ export function validateEvidencePath(baseDir, relativePath) {
     }
   }
 
-  // Check allowlist
-  const isAllowed = ALLOWED_EVIDENCE_ROOTS.some(root => normalized.startsWith(root));
+  // Check allowlist: ensure path matches root exactly or has directory separator prefix
+  const isAllowed = ALLOWED_EVIDENCE_ROOTS.some(root => normalized === root || normalized.startsWith(root + '/'));
   if (!isAllowed) {
     throw new Error(`DISALLOWED_SOURCE: Path '${relativePath}' is not in allowed QA evidence roots`);
   }
@@ -89,6 +89,7 @@ export function computeSha256(content) {
  * Classifies freshness based on event timestamp relative to ingestion reference.
  */
 export function calculateFreshness(eventTimeUtc, refTimeUtc = new Date().toISOString(), staleHoursThreshold = 24) {
+  if (!eventTimeUtc || typeof eventTimeUtc !== 'string') return 'UNKNOWN';
   const eventMs = new Date(eventTimeUtc).getTime();
   const refMs = new Date(refTimeUtc).getTime();
   if (isNaN(eventMs) || isNaN(refMs)) return 'UNKNOWN';
@@ -105,6 +106,11 @@ export function parseAndSanitizeQaEvidence(baseDir, relativePath, options = {}) 
 
   if (!fs.existsSync(fullPath)) {
     throw new Error(`FILE_NOT_FOUND: Evidence file '${relativePath}' does not exist`);
+  }
+
+  const lstat = fs.lstatSync(fullPath);
+  if (lstat.isSymbolicLink()) {
+    throw new Error(`SECURITY_REJECTION: Symbolic links are forbidden in QA evidence paths: '${relativePath}'`);
   }
 
   const stat = fs.statSync(fullPath);
@@ -220,7 +226,8 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
         auditLog.push({ path: relPath, action: 'IMPORTED_REPORT', reportId: 'VOX-HOST-R53-01' });
       }
     } catch (err) {
-      auditLog.push({ path: relPath, action: 'REJECTED_ERROR', error: err.message });
+      const safeErrorMsg = (err.message || 'UNKNOWN_ERROR').split('\n')[0].substring(0, 150);
+      auditLog.push({ path: relPath, action: 'REJECTED_ERROR', error: safeErrorMsg });
     }
   }
 
