@@ -179,7 +179,7 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
 
       // Map to standardized Host QA diagnostic reports based on file purpose
       if (relPath.includes('r52_live_refresh_success_trace.json')) {
-        const eventTime = sanitizedPayload.recordedAt || nowIso;
+        const eventTime = sanitizedPayload.recordedAt || null;
         importedReports.push({
           id: 'VOX-HOST-R52-01',
           source_kind: 'HOST_QA_EVIDENCE',
@@ -207,7 +207,7 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
         });
         auditLog.push({ path: relPath, action: 'IMPORTED_REPORT', reportId: 'VOX-HOST-R52-01' });
       } else if (relPath.includes('r53_r52_proof_review.json')) {
-        const eventTime = sanitizedPayload.reviewed_at || nowIso;
+        const eventTime = sanitizedPayload.reviewed_at || null;
         importedReports.push({
           id: 'VOX-HOST-R53-01',
           source_kind: 'HOST_QA_EVIDENCE',
