@@ -34,7 +34,7 @@ import {
   ALLOWED_EVIDENCE_ROOTS,
   FORBIDDEN_FILE_PATTERNS
 } from './local_qa_importer.mjs';
-import { deepSanitizePiiWithInjectionDefense } from './qa_evidence_adapter.mjs';
+import { deepSanitizePiiWithInjectionDefense, sanitizePromptInjection } from './qa_evidence_adapter.mjs';
 
 // Previously ingested canonical reports (from R52/R53 staging deployment)
 export const INGESTED_BASELINE_RECORDS = new Set([
@@ -44,13 +44,14 @@ export const INGESTED_BASELINE_RECORDS = new Set([
 
 /**
  * Scans an individual evidence file with full security validation,
- * PII sanitization, age calculation, and classification.
+ * PII sanitization, age calculation, explicit timestamp source tracking,
+ * and quality classification.
  */
 export function scanEvidenceFile(baseDir, relativePath, options = {}) {
   const nowIso = options.nowIso || new Date().toISOString();
   const nowMs = new Date(nowIso).getTime();
 
-  // 1. Path and allowlist validation
+  // 1. Path and allowlist validation (includes parent directory symlink checks)
   const { normalized, fullPath } = validateEvidencePath(baseDir, relativePath);
 
   // 2. File system checks
@@ -80,6 +81,7 @@ export function scanEvidenceFile(baseDir, relativePath, options = {}) {
   let parsedPayload = null;
   let isJson = false;
   let sourceTimestamp = null;
+  let timestampSource = 'UNKNOWN';
 
   try {
     parsedPayload = JSON.parse(rawContent);
@@ -93,15 +95,27 @@ export function scanEvidenceFile(baseDir, relativePath, options = {}) {
   // Deep PII scrubbing
   const sanitized = deepSanitizePiiWithInjectionDefense(parsedPayload);
 
-  // Extract source event timestamp
+  // Extract source event timestamp and track provenance
   if (isJson) {
-    sourceTimestamp = sanitized.verified_at_utc ||
-                      sanitized.generated_at_utc ||
-                      sanitized.recordedAt ||
-                      sanitized.reviewed_at ||
-                      sanitized.timestamp ||
-                      sanitized.event_time_utc ||
-                      null;
+    if (sanitized.verified_at_utc) {
+      sourceTimestamp = sanitized.verified_at_utc;
+      timestampSource = 'PAYLOAD_VERIFIED_AT';
+    } else if (sanitized.generated_at_utc) {
+      sourceTimestamp = sanitized.generated_at_utc;
+      timestampSource = 'PAYLOAD_GENERATED_AT';
+    } else if (sanitized.recordedAt) {
+      sourceTimestamp = sanitized.recordedAt;
+      timestampSource = 'PAYLOAD_RECORDED_AT';
+    } else if (sanitized.reviewed_at) {
+      sourceTimestamp = sanitized.reviewed_at;
+      timestampSource = 'PAYLOAD_REVIEWED_AT';
+    } else if (sanitized.timestamp) {
+      sourceTimestamp = sanitized.timestamp;
+      timestampSource = 'PAYLOAD_TIMESTAMP';
+    } else if (sanitized.event_time_utc) {
+      sourceTimestamp = sanitized.event_time_utc;
+      timestampSource = 'PAYLOAD_EVENT_TIME';
+    }
   }
 
   if (!sourceTimestamp) {
@@ -109,28 +123,57 @@ export function scanEvidenceFile(baseDir, relativePath, options = {}) {
     const dateMatch = rawContent.match(/\*\*Date:\*\*\s*([0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z?)?)/i);
     if (dateMatch) {
       sourceTimestamp = dateMatch[1].includes('T') ? dateMatch[1] : `${dateMatch[1]}T00:00:00Z`;
+      timestampSource = 'DOC_HEADER_DATE';
     } else {
       sourceTimestamp = stat.mtime.toISOString();
+      timestampSource = 'FS_MTIME_FALLBACK';
     }
   }
 
   const sourceMs = new Date(sourceTimestamp).getTime();
-  const sourceEventAgeSec = !isNaN(sourceMs) ? Math.max(0, Math.floor((nowMs - sourceMs) / 1000)) : 0;
+  let sourceEventAgeSec = 0;
+  if (!isNaN(sourceMs)) {
+    if (sourceMs > nowMs) {
+      sourceEventAgeSec = 0;
+      timestampSource = `${timestampSource}_FUTURE_ANOMALY`;
+    } else {
+      sourceEventAgeSec = Math.floor((nowMs - sourceMs) / 1000);
+    }
+  }
   const ingestionAgeSec = 0; // Freshly scanned in current one-shot run
 
-  // 5. Classification
+  // 5. Classification and Quality Auditing
   let sourceKind = 'HOST_QA_EVIDENCE';
   let dataMode = 'HISTORICAL_SNAPSHOT';
   let classification = 'NEW_HOST_QA';
+  let evidenceClass = 'SUPPORTING_EVIDENCE';
 
   if (INGESTED_BASELINE_RECORDS.has(normalized)) {
     classification = 'ALREADY_INGESTED';
+    evidenceClass = 'DUPLICATE';
   } else if (normalized.includes('synthetic')) {
     sourceKind = 'SYNTHETIC';
     classification = 'SYNTHETIC';
+    evidenceClass = 'DIAGNOSTIC_CANDIDATE';
   } else if (normalized.includes('future_device_telemetry_contract.json')) {
     dataMode = 'OFFLINE_SPECIFICATION_ONLY';
     classification = 'NEW_HOST_QA';
+    evidenceClass = 'OFFLINE_SPECIFICATION';
+  } else if (normalized.includes('future_device_telemetry_threat_model.md')) {
+    dataMode = 'OFFLINE_SPECIFICATION_ONLY';
+    classification = 'NEW_HOST_QA';
+    evidenceClass = 'OFFLINE_SPECIFICATION';
+  } else {
+    // Check if the payload is a structured diagnostic incident report
+    const hasDiagnosticEnvelope = isJson && (
+      (sanitized.id && sanitized.summary && sanitized.component && sanitized.status) ||
+      (sanitized.diagnostic_id && sanitized.error_category)
+    );
+    if (hasDiagnosticEnvelope && !normalized.includes('baseline') && !normalized.includes('workflow') && !normalized.includes('ledger')) {
+      evidenceClass = 'DIAGNOSTIC_CANDIDATE';
+    } else {
+      evidenceClass = 'SUPPORTING_EVIDENCE';
+    }
   }
 
   // Freshness calculation (threshold 24h)
@@ -141,7 +184,9 @@ export function scanEvidenceFile(baseDir, relativePath, options = {}) {
     source_kind: sourceKind,
     data_mode: dataMode,
     classification,
+    evidence_class: evidenceClass,
     source_timestamp_utc: sourceTimestamp,
+    timestamp_source: timestampSource,
     last_ingested_at_utc: nowIso,
     source_event_age_sec: sourceEventAgeSec,
     ingestion_age_sec: ingestionAgeSec,
@@ -154,11 +199,12 @@ export function scanEvidenceFile(baseDir, relativePath, options = {}) {
 
 /**
  * Executes a one-shot scan across authorized evidence files.
- * Replay-dedup by source_ref + SHA-256.
+ * Replay-dedup by source_ref + SHA-256 with baseline deduplication support.
  */
 export function scanHostQaInventory(repoRoot, customFiles = null, options = {}) {
   const scanRunId = options.runId || `scan-${Date.now().toString(36)}`;
   const nowIso = options.nowIso || new Date().toISOString();
+  const baselineHashes = options.baselineHashes || new Set();
 
   // Default target files if customFiles not specified: scan R58 artifacts
   const targetFiles = customFiles || [
@@ -187,9 +233,18 @@ export function scanHostQaInventory(repoRoot, customFiles = null, options = {}) 
 
       const record = scanEvidenceFile(repoRoot, relPath, { nowIso, ...options });
 
-      // Deduplication by content hash
+      // Deduplication by baseline hash
+      if (baselineHashes.has(record.evidence_sha256)) {
+        record.classification = 'SKIPPED_DUPLICATE_BASELINE';
+        record.evidence_class = 'DUPLICATE';
+        scannedRecords.push(record);
+        continue;
+      }
+
+      // Deduplication by content hash within current run
       if (seenHashes.has(record.evidence_sha256)) {
         record.classification = 'SKIPPED_DUPLICATE_HASH';
+        record.evidence_class = 'DUPLICATE';
         scannedRecords.push(record);
         continue;
       }
@@ -197,9 +252,13 @@ export function scanHostQaInventory(repoRoot, customFiles = null, options = {}) 
 
       scannedRecords.push(record);
     } catch (err) {
-      const safeErrorMsg = (err.message || 'UNKNOWN_ERROR').split('\n')[0].substring(0, 150);
+      // Deep sanitize quarantine error message and path to prevent leaking raw tokens or prompt injections
+      const rawErrorMsg = (err.message || 'UNKNOWN_ERROR').split('\n')[0].substring(0, 150);
+      const sanitizedErrObj = deepSanitizePiiWithInjectionDefense({ msg: rawErrorMsg, p: relPath });
+      const safeErrorMsg = sanitizePromptInjection(sanitizedErrObj.msg);
+      const safePath = sanitizePromptInjection(sanitizedErrObj.p);
       rejectedFiles.push({
-        path: relPath,
+        path: safePath,
         error: safeErrorMsg,
         status: 'QUARANTINED_FAIL_CLOSED'
       });
@@ -210,6 +269,9 @@ export function scanHostQaInventory(repoRoot, customFiles = null, options = {}) 
   scannedRecords.sort((a, b) => a.source_ref.localeCompare(b.source_ref));
 
   const newHostCount = scannedRecords.filter(r => r.classification === 'NEW_HOST_QA').length;
+  const eligibleCandidatesCount = scannedRecords.filter(r => r.evidence_class === 'DIAGNOSTIC_CANDIDATE').length;
+  const supportingCount = scannedRecords.filter(r => r.evidence_class === 'SUPPORTING_EVIDENCE' || r.evidence_class === 'OFFLINE_SPECIFICATION').length;
+  const duplicateCount = scannedRecords.filter(r => r.evidence_class === 'DUPLICATE').length;
   const overallStatus = newHostCount > 0 ? 'NEW_HOST_QA_DISCOVERED' : 'NO_NEW_EVIDENCE';
 
   return {
@@ -221,6 +283,9 @@ export function scanHostQaInventory(repoRoot, customFiles = null, options = {}) 
     scanned_count: scannedRecords.length,
     rejected_count: rejectedFiles.length,
     new_host_qa_count: newHostCount,
+    eligible_candidates_count: eligibleCandidatesCount,
+    supporting_count: supportingCount,
+    duplicate_count: duplicateCount,
     inventory: scannedRecords,
     quarantined_rejections: rejectedFiles
   };

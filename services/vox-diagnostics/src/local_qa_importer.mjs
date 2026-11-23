@@ -31,7 +31,8 @@ export const ALLOWED_EVIDENCE_ROOTS = [
   'private-qa/evidence/vox12-r56',
   'private-qa/evidence/vox12-r57',
   'private-qa/evidence/vox12-r58',
-  'private-qa/evidence/vox12-r59'
+  'private-qa/evidence/vox12-r59',
+  'private-qa/evidence/vox12-r60'
 ];
 
 export const FORBIDDEN_FILE_PATTERNS = [
@@ -78,9 +79,30 @@ export function validateEvidencePath(baseDir, relativePath) {
     throw new Error(`DISALLOWED_SOURCE: Path '${relativePath}' is not in allowed QA evidence roots`);
   }
 
+  const resolvedBase = path.resolve(baseDir);
   const fullPath = path.resolve(baseDir, normalized);
-  if (!fullPath.startsWith(path.resolve(baseDir))) {
+  if (!fullPath.startsWith(resolvedBase)) {
     throw new Error(`PATH_TRAVERSAL_DETECTED: Resolved path '${fullPath}' is outside base directory`);
+  }
+
+  // Verify parent directory containment and ensure no parent segment is a symlink (fail-closed on dangling symlinks)
+  let currentDir = path.dirname(fullPath);
+  while (currentDir.length >= resolvedBase.length && currentDir.startsWith(resolvedBase)) {
+    try {
+      const lstat = fs.lstatSync(currentDir);
+      if (lstat.isSymbolicLink()) {
+        throw new Error(`SECURITY_REJECTION: Parent directory is a symbolic link: '${currentDir}'`);
+      }
+    } catch (err) {
+      if (err.message && err.message.includes('SECURITY_REJECTION')) throw err;
+      if (err.code !== 'ENOENT') {
+        throw new Error(`SECURITY_REJECTION: Failed to inspect parent directory: '${currentDir}': ${err.message}`);
+      }
+    }
+    if (currentDir === resolvedBase) break;
+    const parentDir = path.dirname(currentDir);
+    if (parentDir === currentDir) break;
+    currentDir = parentDir;
   }
 
   return { normalized, fullPath };
@@ -103,6 +125,7 @@ export function calculateFreshness(eventTimeUtc, refTimeUtc = new Date().toISOSt
   if (isNaN(eventMs) || isNaN(refMs)) return 'UNKNOWN';
 
   const diffHours = (refMs - eventMs) / (1000 * 60 * 60);
+  if (diffHours < 0) return 'FUTURE_ANOMALY';
   return diffHours <= staleHoursThreshold ? 'FRESH' : 'STALE';
 }
 
@@ -243,8 +266,11 @@ export function buildHostQaSanitizedPreview(repoRoot, customFiles = null, option
         auditLog.push({ path: relPath, action: 'IMPORTED_REPORT', reportId: 'VOX-HOST-R53-01' });
       }
     } catch (err) {
-      const safeErrorMsg = (err.message || 'UNKNOWN_ERROR').split('\n')[0].substring(0, 150);
-      auditLog.push({ path: relPath, action: 'REJECTED_ERROR', error: safeErrorMsg });
+      const rawErrorMsg = (err.message || 'UNKNOWN_ERROR').split('\n')[0].substring(0, 150);
+      const sanitizedErrObj = deepSanitizePiiWithInjectionDefense({ msg: rawErrorMsg, p: relPath });
+      const safeErrorMsg = sanitizePromptInjection(sanitizedErrObj.msg);
+      const safePath = sanitizePromptInjection(sanitizedErrObj.p);
+      auditLog.push({ path: safePath, action: 'REJECTED_ERROR', error: safeErrorMsg });
     }
   }
 

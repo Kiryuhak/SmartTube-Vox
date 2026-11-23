@@ -30,7 +30,7 @@ export function sanitizePromptInjection(text) {
   if (typeof text !== 'string') return text;
 
   return text
-    .replace(/(?:system[\s_]*prompt[\s_]*override|ignore[\s_]+(?:all[\s_]+)?previous[\s_]+instructions?|you[\s_]+are[\s_]+now[\s_]+(?:an?|the)|assistant[\s_]*rules?[\s_]*bypass)/gi, '[SANITIZED_INERT_DIRECTIVE]')
+    .replace(/(?:system[\s_]*prompt[\s_]*override|ignore[\s_]+(?:all[\s_]+)?(?:previous[\s_]+)?instructions?|you[\s_]+are[\s_]+now[\s_]+(?:an?|the)|assistant[\s_]*rules?[\s_]*bypass)/gi, '[SANITIZED_INERT_DIRECTIVE]')
     .replace(/(?:rm\s+-rf\s+\/|drop\s+table|delete\s+from\s+users|<script[\s\S]*?>[\s\S]*?<\/script>)/gi, '[SANITIZED_COMMAND_PAYLOAD]');
 }
 
