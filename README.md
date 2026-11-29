@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/%D0%A1%D0%B5%D1%80%D0%B8%D1%8F-32.83--vox.12-success" alt="Серия 32.83-vox.12">
+  <img src="https://img.shields.io/badge/%D0%A1%D0%B5%D1%80%D0%B8%D1%8F-32.83--vox.13-success" alt="Серия 32.83-vox.13">
   <img src="https://img.shields.io/badge/%D0%9F%D0%BB%D0%B0%D1%82%D1%84%D0%BE%D1%80%D0%BC%D0%B0-Android%20TV%20%7C%20Google%20TV-blue" alt="Платформа Android TV | Google TV">
   <a href="https://github.com/Kiryuhak/SmartTube-Vox/actions/workflows/CI.yml"><img src="https://img.shields.io/github/actions/workflow/status/Kiryuhak/SmartTube-Vox/CI.yml?branch=main&amp;label=%D0%9F%D1%80%D0%BE%D0%B2%D0%B5%D1%80%D0%BA%D0%B8" alt="Статус проверок"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Kiryuhak/SmartTube-Vox?label=%D0%9B%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F" alt="Лицензия"></a>
@@ -79,6 +79,7 @@
 ---
 
 ## Для разработчиков и лицензия
+- Соответствующий исходный код GPLv3: [VOX 13 (2483021)](https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.83-vox.13/SmartTube-VOX-32.83-vox.13-2483021-complete-source.zip) и [VOX 12 (2483020)](https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.83-vox.12/SmartTube-VOX-32.83-vox.12-2483020-complete-source.zip).
 - Документация проекта: [docs/BUILDING.md](docs/BUILDING.md).
 - Основано на [SmartTube](https://github.com/yuliskov/SmartTube) (**yuliskov**) и технологиях закадрового перевода [voice-over-translation](https://github.com/ilyhalight/voice-over-translation) / [vsvoice/SmartTube](https://github.com/vsvoice/SmartTube).
 - Лицензия: [LICENSE](LICENSE) (GPLv3 / MIT уведомления сохранены в `NOTICE`).
