@@ -14,6 +14,8 @@ import android.view.MotionEvent;
 
 import androidx.fragment.app.Fragment;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.manager.PlayerEngine;
@@ -27,6 +29,7 @@ import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory;
 import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode;
 import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger;
+import com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxBackgroundPlaybackState;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.ui.common.LeanbackActivity;
 
@@ -44,6 +47,12 @@ public class PlaybackActivity extends LeanbackActivity {
     private boolean gamepadTriggerPressed = false;
     private PlaybackFragment mPlaybackFragment;
     private boolean mIsBackgroundAudioOnlyActive = false;
+    private final AtomicBoolean mIsFinishingPlayback = new AtomicBoolean(false);
+    private VoxBackgroundPlaybackState mBackgroundState = VoxBackgroundPlaybackState.IDLE;
+
+    public VoxBackgroundPlaybackState getBackgroundState() {
+        return mBackgroundState;
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -54,6 +63,15 @@ public class PlaybackActivity extends LeanbackActivity {
         if (fragment instanceof PlaybackFragment) {
             mPlaybackFragment = (PlaybackFragment) fragment;
         }
+        com.liskovsoft.smartyoutubetv2.tv.vot.VoxTestIntentHooks.registerPlaybackTestReceiver(this);
+        com.liskovsoft.smartyoutubetv2.tv.vot.VoxTestIntentHooks.handlePlaybackTestIntent(this, getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        com.liskovsoft.smartyoutubetv2.tv.vot.VoxTestIntentHooks.handlePlaybackTestIntent(this, intent);
     }
 
     @Override
@@ -70,7 +88,13 @@ public class PlaybackActivity extends LeanbackActivity {
             mPlaybackFragment.onDispatchKeyEvent(event);
         }
 
-        return super.dispatchKeyEvent(event);
+        boolean handled = super.dispatchKeyEvent(event);
+
+        if (!handled && mPlaybackFragment != null) {
+            handled = mPlaybackFragment.handleFallbackKeyEvent(event);
+        }
+
+        return handled;
     }
 
     @Override
@@ -166,19 +190,41 @@ public class PlaybackActivity extends LeanbackActivity {
      */
     @Override
     public void finish() {
+        if (getGeneralData().getPlayerExitShortcut() == GeneralData.EXIT_DOUBLE_BACK) {
+            VoxSafeLogger.info(
+                    VoxLogCategory.PLAYER,
+                    VoxLogCode.PLAYER_EXIT_REQUESTED,
+                    "Запрошен выход из плеера (настройка: Двойное Назад)"
+            );
+            getDoubleBackManager().enableDoubleBackExit(this::finishPlaybackInternal);
+            return;
+        }
+
+        finishPlaybackInternal();
+    }
+
+    private void finishPlaybackInternal() {
+        if (isFinishing() || isDestroyed() || mIsFinishingPlayback.getAndSet(true)) {
+            Log.d(TAG, "finishPlaybackInternal: already finishing or destroyed, skipping");
+            return;
+        }
+
         Log.d(TAG, "Finishing activity...");
 
-        //if (isBackgroundBackEnabled()) {
-        //    mPlaybackFragment.blockEngine(true);
-        //}
+        int backgroundMode = getPlayerData().getBackgroundMode();
+        boolean isSoundMode = backgroundMode == PlayerData.BACKGROUND_MODE_SOUND;
+        boolean isPipMode = backgroundMode == PlayerData.BACKGROUND_MODE_PIP;
+        boolean pipSupported = Helpers.isPictureInPictureSupported(this);
 
-        // NOTE: When exiting PIP mode onPause is called immediately after onResume
-
-        // Also, avoid enter pip on stop!
-        // More info: https://developer.android.com/guide/topics/ui/picture-in-picture#continuing_playback
-
-        if (mIsBackgroundAudioOnlyActive) {
-            exitBackgroundAudioOnly();
+        // If background mode is SOUND or PIP requested but PiP is not supported by hardware:
+        if ((isSoundMode || (isPipMode && !pipSupported)) && !skipPip()) {
+            if (!mIsBackgroundAudioOnlyActive) {
+                enterBackgroundAudioOnly();
+            }
+            mIsFinishingPlayback.set(false);
+            getViewManager().blockTop(this);
+            getViewManager().startParentView(this);
+            return;
         }
 
         if (wannaEnterToPip() && !skipPip()) {
@@ -186,19 +232,35 @@ public class PlaybackActivity extends LeanbackActivity {
         }
 
         if (doNotDestroy() && !skipPip()) {
-            mPlaybackFragment.blockEngine(true);
+            if (mPlaybackFragment != null) {
+                mPlaybackFragment.blockEngine(true);
+            }
             // Ensure to opening this activity when the user is returning to the app
             getViewManager().blockTop(this);
             getViewManager().startParentView(this);
+            mIsFinishingPlayback.set(false);
         } else {
+            if (mIsBackgroundAudioOnlyActive) {
+                exitBackgroundAudioOnly();
+            }
+            if (mPlaybackFragment != null) {
+                mPlaybackFragment.blockEngine(false);
+                mPlaybackFragment.setMediaSessionReleaseReason("USER_EXIT");
+            }
             if (getPlayerTweaksData().isKeepFinishedActivityEnabled()) {
                 //moveTaskToBack(true); // Don't do this or you'll have problems when player overlaps other apps (e.g. casting)
                 getViewManager().startParentView(this);
 
                 // Player with TextureView keeps running in background because onStop() fired with huge delay (~5sec).
-                mPlaybackFragment.maybeReleasePlayer();
+                if (mPlaybackFragment != null) {
+                    mPlaybackFragment.maybeReleasePlayer();
+                }
+                mIsFinishingPlayback.set(false);
             } else {
-                super.finish();
+                if (mPlaybackFragment != null) {
+                    mPlaybackFragment.maybeReleasePlayer();
+                }
+                finishReally();
             }
         }
     }
@@ -208,22 +270,37 @@ public class PlaybackActivity extends LeanbackActivity {
         if (mIsBackgroundAudioOnlyActive) {
             exitBackgroundAudioOnly();
         }
+        if (mPlaybackFragment != null) {
+            mPlaybackFragment.blockEngine(false);
+            mPlaybackFragment.setMediaSessionReleaseReason("ACTIVITY_FINISH");
+        }
+        if (mPlaybackFragment != null) {
+            try {
+                mPlaybackFragment.onFinish();
+            } catch (Exception e) {
+                Log.e(TAG, "finishReally: error on fragment onFinish: " + e.getMessage());
+            }
+        }
         BackgroundPlaybackService.stop(this);
         super.finishReally();
-
-        mPlaybackFragment.onFinish();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        mIsFinishingPlayback.set(false);
+        try {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxHeartbeatManager.getInstance(this).notifyUserActivity();
+        } catch (Exception ignored) {}
         if (mIsBackgroundAudioOnlyActive) {
+            mBackgroundState = VoxBackgroundPlaybackState.RESTORING;
             exitBackgroundAudioOnly();
         }
     }
 
     @Override
     protected void onDestroy() {
+        com.liskovsoft.smartyoutubetv2.tv.vot.VoxTestIntentHooks.unregisterPlaybackTestReceiver(this);
         if (mIsBackgroundAudioOnlyActive) {
             exitBackgroundAudioOnly();
         }
@@ -239,6 +316,19 @@ public class PlaybackActivity extends LeanbackActivity {
 
         if (hasDialogBug || isScreenOff) {
             mPlaybackFragment.blockEngine(true);
+        }
+
+        if (getPlayerData().getBackgroundMode() == PlayerData.BACKGROUND_MODE_SOUND &&
+                !mIsBackgroundAudioOnlyActive && !isFinishing() && !isBackPressed()) {
+            if (AppDialogPresenter.instance(this).isDialogShown()) {
+                VoxSafeLogger.info(
+                        VoxLogCategory.BACKGROUND,
+                        VoxLogCode.BACKGROUND_PLAYBACK_ALLOWED,
+                        "onPause: AppDialog shown (chapter/episode overlay) - keeping video track enabled"
+                );
+            } else {
+                enterBackgroundAudioOnly();
+            }
         }
 
         // Run the code before the contained fragment
@@ -341,25 +431,41 @@ public class PlaybackActivity extends LeanbackActivity {
         }
     }
 
-    private AudioManager.OnAudioFocusChangeListener mAudioFocusListener;
-    private AudioFocusRequest mAudioFocusRequest;
-
-    private void enterBackgroundAudioOnly() {
+    public void enterBackgroundAudioOnly() {
         if (mPlaybackFragment == null) return;
+        mBackgroundState = VoxBackgroundPlaybackState.REQUESTED;
         mIsBackgroundAudioOnlyActive = true;
         VoxSafeLogger.info(
                 VoxLogCategory.BACKGROUND,
                 VoxLogCode.BACKGROUND_AUDIO_ONLY_ENTER,
                 "Вход в режим воспроизведения Только аудио"
         );
+        mBackgroundState = VoxBackgroundPlaybackState.ENTERING_AUDIO_ONLY;
         mPlaybackFragment.blockEngine(true);
         getViewManager().blockTop(this);
         // Отключаем видеопоток, чтобы ExoPlayer не застревал в BUFFERING без Surface
         mPlaybackFragment.setVideoTrackEnabled(false);
-        // Регистрируем управление AudioFocus для отслеживания событий системы
-        registerAudioFocusListener();
+        VoxSafeLogger.info(
+                VoxLogCategory.BACKGROUND,
+                VoxLogCode.BACKGROUND_UI_DETACHED,
+                "UI отсоединен от поверхности видео, видеопоток выключен"
+        );
+        // Аудиофокус поддерживается ExoPlayer; не перехватываем focus через Activity
+        VoxSafeLogger.info(
+                VoxLogCategory.BACKGROUND,
+                VoxLogCode.BACKGROUND_AUDIO_FOCUS_GAIN,
+                "Audio focus retained by ExoPlayer in background"
+        );
         // Запускаем службу фонового воспроизведения для удержания приоритета процесса
         BackgroundPlaybackService.start(this);
+        VoxSafeLogger.info(
+                VoxLogCategory.BACKGROUND,
+                VoxLogCode.BACKGROUND_MEDIA_NOTIFICATION_CREATED,
+                "Уведомление и служба фонового воспроизведения созданы"
+        );
+        // Гарантируем продолжение воспроизведения звука
+        mPlaybackFragment.setPlayWhenReady(true);
+        mBackgroundState = VoxBackgroundPlaybackState.ACTIVE;
         VoxSafeLogger.info(
                 VoxLogCategory.BACKGROUND,
                 VoxLogCode.BACKGROUND_PLAYER_CONTINUED,
@@ -367,10 +473,10 @@ public class PlaybackActivity extends LeanbackActivity {
         );
     }
 
-    private void exitBackgroundAudioOnly() {
+    public void exitBackgroundAudioOnly() {
         if (!mIsBackgroundAudioOnlyActive) return;
+        mBackgroundState = VoxBackgroundPlaybackState.EXITING;
         mIsBackgroundAudioOnlyActive = false;
-        unregisterAudioFocusListener();
         VoxSafeLogger.info(
                 VoxLogCategory.BACKGROUND,
                 VoxLogCode.BACKGROUND_AUDIO_ONLY_EXIT,
@@ -379,67 +485,18 @@ public class PlaybackActivity extends LeanbackActivity {
         if (mPlaybackFragment != null) {
             mPlaybackFragment.setVideoTrackEnabled(true);
             mPlaybackFragment.blockEngine(false);
+            mPlaybackFragment.setPlayWhenReady(true);
         }
         BackgroundPlaybackService.stop(this);
+        mBackgroundState = VoxBackgroundPlaybackState.IDLE;
     }
 
     private void registerAudioFocusListener() {
-        if (mAudioFocusListener == null) {
-            mAudioFocusListener = focusChange -> {
-                if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-                    VoxSafeLogger.info(
-                            VoxLogCategory.BACKGROUND,
-                            VoxLogCode.BACKGROUND_AUDIO_FOCUS_GAIN,
-                            "Audio focus gained in background"
-                    );
-                } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
-                           focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-                           focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                    VoxSafeLogger.warn(
-                            VoxLogCategory.BACKGROUND,
-                            VoxLogCode.BACKGROUND_AUDIO_FOCUS_LOSS,
-                            "Audio focus lost in background (focusChange=" + focusChange + ")"
-                    );
-                }
-            };
-        }
-        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) {
-            int res;
-            if (Build.VERSION.SDK_INT >= 26) {
-                if (mAudioFocusRequest == null) {
-                    AudioAttributes playbackAttributes = new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                            .build();
-                    mAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                            .setAudioAttributes(playbackAttributes)
-                            .setOnAudioFocusChangeListener(mAudioFocusListener)
-                            .build();
-                }
-                res = am.requestAudioFocus(mAudioFocusRequest);
-            } else {
-                res = am.requestAudioFocus(mAudioFocusListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
-            }
-            if (res == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                VoxSafeLogger.info(
-                        VoxLogCategory.BACKGROUND,
-                        VoxLogCode.BACKGROUND_AUDIO_FOCUS_GAIN,
-                        "Audio focus granted for background playback"
-                );
-            }
-        }
+        // No-op: ExoPlayer manages audio focus directly, preventing focus stealing
     }
 
     private void unregisterAudioFocusListener() {
-        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) {
-            if (Build.VERSION.SDK_INT >= 26 && mAudioFocusRequest != null) {
-                am.abandonAudioFocusRequest(mAudioFocusRequest);
-            } else if (mAudioFocusListener != null) {
-                am.abandonAudioFocus(mAudioFocusListener);
-            }
-        }
+        // No-op: ExoPlayer manages audio focus directly
     }
 
     public boolean isInPipMode() {

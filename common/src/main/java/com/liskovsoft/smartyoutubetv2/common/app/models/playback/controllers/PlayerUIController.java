@@ -57,9 +57,34 @@ public class PlayerUIController extends BasePlayerController {
     private List<PlaylistInfo> mPlaylistInfos;
     private FormatItem mAudioFormat = FormatItem.AUDIO_HQ_MP4A;
     private boolean mEngineReady;
+    private static final java.util.concurrent.atomic.AtomicLong sPlaybackSessionSeq = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final java.util.concurrent.atomic.AtomicLong sHudSessionSeq = new java.util.concurrent.atomic.AtomicLong(0);
     private boolean mDebugViewEnabled;
     private boolean mIsMetadataLoaded;
     private long mOverlayHideTimeMs;
+    private long mPlaybackSessionId = 0;
+    private long mHudSessionId = 0;
+    private long mScheduledPlaybackSessionId = 0;
+    private long mScheduledHudSessionId = 0;
+    private boolean mSelfHealAttempted = false;
+
+    public static void resetSessionSeqForTesting() {
+        sPlaybackSessionSeq.set(0);
+        sHudSessionSeq.set(0);
+    }
+
+    public long getHudSessionId() {
+        return mHudSessionId;
+    }
+
+    public long getPlaybackSessionId() {
+        return mPlaybackSessionId;
+    }
+
+    public boolean isSelfHealAttempted() {
+        return mSelfHealAttempted;
+    }
+
     private final Runnable mSuggestionsResetHandler = () -> {
         if (getPlayer() == null) {
             return;
@@ -71,9 +96,24 @@ public class PlayerUIController extends BasePlayerController {
             return;
         }
 
+        if (mScheduledHudSessionId != mHudSessionId || mScheduledPlaybackSessionId != mPlaybackSessionId) {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.warn(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_STALE_CALLBACK_DROPPED,
+                    "Отброшен устаревший таймер скрытия HUD (запланирован hudSession=" + mScheduledHudSessionId +
+                    "/playbackSession=" + mScheduledPlaybackSessionId + ", текущие: hudSession=" + mHudSessionId + "/playbackSession=" + mPlaybackSessionId + ")"
+            );
+            return;
+        }
+
         // Playing the video and dialog overlay isn't shown
         if (getPlayer().isPlaying() && !getAppDialogPresenter().isDialogShown()) {
             if (getPlayer().isControlsShown()) { // don't hide when suggestions is shown
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_HIDE_REQUESTED,
+                        "Таймаут автоскрытия HUD (sessionId=" + mHudSessionId + ")"
+                );
                 getPlayer().showOverlay(false);
                 mOverlayHideTimeMs = System.currentTimeMillis();
             }
@@ -107,6 +147,16 @@ public class PlayerUIController extends BasePlayerController {
 
     @Override
     public void onNewVideo(Video item) {
+        mPlaybackSessionId = sPlaybackSessionSeq.incrementAndGet();
+        mHudSessionId = sHudSessionSeq.incrementAndGet();
+        mSelfHealAttempted = false;
+        disposeTimeouts();
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SESSION_STARTED,
+                "Начата новая сессия HUD id=" + mHudSessionId + ", playbackSessionId=" + mPlaybackSessionId
+        );
+
         enableUiAutoHideTimeout();
 
         if (item != null && !item.equals(getVideo())) {
@@ -117,6 +167,11 @@ public class PlayerUIController extends BasePlayerController {
 
     @Override
     public void onControlsShown(boolean shown) {
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                shown ? com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SHOWN : com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_HIDDEN,
+                shown ? "Элементы управления отображены" : "Элементы управления скрыты"
+        );
         disableUiAutoHideTimeout();
 
         if (shown) {
@@ -133,9 +188,10 @@ public class PlayerUIController extends BasePlayerController {
             return false;
         }
 
-        boolean isHandled = handleBackKey(keyCode) || handleMenuKey(keyCode) ||
-                handleConfirmKey(keyCode) || handleStopKey(keyCode) || handleNumKeys(keyCode) ||
-                handlePlayPauseKey(keyCode) || handleLeftRightSkip(keyCode) || handleUpDownSkip(keyCode);
+        boolean isHandled = handleBackKey(keyCode) || handleMenuKey(keyCode)
+                || handleConfirmKey(keyCode) || handleStopKey(keyCode) || handleNumKeys(keyCode)
+                || handlePlayPauseKey(keyCode) || handleLeftRightSkip(keyCode) || handleUpDownSkip(keyCode)
+                || handleUpSkip(keyCode);
 
         if (isHandled) {
             return true; // don't show UI
@@ -312,6 +368,8 @@ public class PlayerUIController extends BasePlayerController {
 
     @Override
     public void onViewResumed() {
+        mSelfHealAttempted = false;
+
         if (getPlayer() == null) {
             return;
         }
@@ -360,6 +418,11 @@ public class PlayerUIController extends BasePlayerController {
         mEngineReady = false;
 
         disposeTimeouts();
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SESSION_ENDED,
+                "Сессия HUD завершена id=" + mHudSessionId
+        );
     }
 
     @Override
@@ -567,9 +630,24 @@ public class PlayerUIController extends BasePlayerController {
             return;
         }
 
-        getPlayer().showOverlay(false);
-        getPlayer().blockEngine(true);
-        getPlayer().finish();
+        PlayerData playerData = getPlayerData();
+        int backgroundMode = playerData != null ? playerData.getBackgroundMode() : PlayerData.BACKGROUND_MODE_DEFAULT;
+        boolean pipSupported = Helpers.isPictureInPictureSupported(getContext());
+
+        if (backgroundMode == PlayerData.BACKGROUND_MODE_SOUND || !pipSupported) {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.BACKGROUND,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.BACKGROUND_PLAYBACK_REQUESTED,
+                    "Запрос фонового воспроизведения по кнопке интерфейса (audio-only fallback, pipSupported=" + pipSupported + ")"
+            );
+            getPlayer().showOverlay(false);
+            getPlayer().enterBackgroundAudioOnly();
+            getPlayer().finish();
+        } else {
+            getPlayer().showOverlay(false);
+            getPlayer().blockEngine(true);
+            getPlayer().finish();
+        }
     }
 
     @Override
@@ -649,6 +727,8 @@ public class PlayerUIController extends BasePlayerController {
         Log.d(TAG, "Starting auto hide ui timer...");
         disableUiAutoHideTimeout();
         if (mEngineReady && getPlayerData().getUiHideTimeoutSec() > 0) {
+            mScheduledPlaybackSessionId = mPlaybackSessionId;
+            mScheduledHudSessionId = mHudSessionId;
             mHandler.postDelayed(mUiAutoHideHandler, getPlayerData().getUiHideTimeoutSec() * 1_000L);
         }
     }
@@ -708,12 +788,56 @@ public class PlayerUIController extends BasePlayerController {
         return false;
     }
 
+    private void showOverlayWithSelfHeal(boolean show) {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                show ? com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SHOW_REQUESTED : com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_HIDE_REQUESTED,
+                (show ? "Запрос показа HUD (sessionId=" : "Запрос скрытия HUD (sessionId=") + mHudSessionId + ")"
+        );
+        com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxUiStateTracer.onOverlayState(show, "sessionId=" + mHudSessionId);
+
+        getPlayer().showOverlay(show);
+
+        if (show && !getPlayer().isOverlayShown() && !mSelfHealAttempted) {
+            mSelfHealAttempted = true;
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.warn(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SELF_HEAL_STARTED,
+                    "HUD не отобразился по запросу пользователя. Выполняется ограниченный self-heal (попытка 1/1, sessionId=" + mHudSessionId + ")"
+            );
+            getPlayer().showControls(true);
+            boolean healed = getPlayer().isOverlayShown();
+            com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxUiStateTracer.onSelfHealAttempted(1, healed);
+            if (healed) {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SELF_HEAL_SUCCESS,
+                        "Self-heal HUD успешно восстановил интерфейс"
+                );
+            } else {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.error(
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_SELF_HEAL_FAILED,
+                        "Self-heal HUD не смог восстановить элементы управления"
+                );
+            }
+        }
+    }
+
     private boolean handleMenuKey(int keyCode) {
+        if (getPlayer() == null) {
+            return false;
+        }
+
         boolean controlsShown = getPlayer().isOverlayShown();
         boolean suggestionsShown = getPlayer().isSuggestionsShown();
 
         if (KeyHelpers.isMenuKey(keyCode) && !suggestionsShown) {
-            getPlayer().showOverlay(!controlsShown);
+            showOverlayWithSelfHeal(!controlsShown);
 
             if (controlsShown) {
                 enableSuggestionsResetTimeout();
@@ -733,11 +857,12 @@ public class PlayerUIController extends BasePlayerController {
         if (KeyHelpers.isConfirmKey(keyCode) && !controlsShown) {
             switch (getPlayerData().getOKButtonBehavior()) {
                 case PlayerData.OK_ONLY_UI:
-                    getPlayer().showOverlay(true);
+                    showOverlayWithSelfHeal(true);
                     return true; // don't show ui
                 case PlayerData.OK_UI_AND_PAUSE:
-                    // NOP
-                    break;
+                    showOverlayWithSelfHeal(true);
+                    getPlayer().setPlayWhenReady(!getPlayer().getPlayWhenReady());
+                    return true;
                 case PlayerData.OK_ONLY_PAUSE:
                     getPlayer().setPlayWhenReady(!getPlayer().getPlayWhenReady());
                     return true; // don't show ui
@@ -777,9 +902,15 @@ public class PlayerUIController extends BasePlayerController {
         return false;
     }
 
+    private boolean isShort(Video video) {
+        return com.liskovsoft.smartyoutubetv2.common.vox.shorts.VoxShortsAutoNextController.getINSTANCE().isShort(video);
+    }
+
     private boolean handlePlayPauseKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE && getPlayer() != null) {
-            getPlayer().setPlayWhenReady(!getPlayer().getPlayWhenReady());
+            boolean nextPlayWhenReady = !getPlayer().getPlayWhenReady();
+            getPlayer().setPlayWhenReady(nextPlayWhenReady);
+            com.liskovsoft.smartyoutubetv2.common.vox.shorts.VoxShortsAutoNextController.getINSTANCE().onPauseStateChanged(!nextPlayWhenReady);
             enableUiAutoHideTimeout(); // TODO: move out somehow
             return true;
         }
@@ -789,8 +920,8 @@ public class PlayerUIController extends BasePlayerController {
 
     private boolean handleLeftRightSkip(int keyCode) {
         if (getPlayer() == null || getPlayer().isOverlayShown() || getVideo() == null ||
-                (getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipShortsEnabled() ||
-                (!getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipVideosEnabled()))) {
+                (isShort(getVideo()) && !getPlayerTweaksData().isQuickSkipShortsEnabled() ||
+                (!isShort(getVideo()) && !getPlayerTweaksData().isQuickSkipVideosEnabled()))) {
             return false;
         }
 
@@ -808,9 +939,9 @@ public class PlayerUIController extends BasePlayerController {
     }
 
     private boolean handleUpDownSkip(int keyCode) {
-        if (getPlayer() == null || getPlayer().isOverlayShown() || getVideo() == null ||
-                (getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipShortsAltEnabled() ||
-                        (!getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipVideosAltEnabled()))) {
+        if (getPlayer() == null || getPlayer().isOverlayShown() || getVideo() == null
+                || (getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipShortsAltEnabled()
+                    || (!getVideo().belongsToShortsGroup() && !getPlayerTweaksData().isQuickSkipVideosAltEnabled()))) {
             return false;
         }
 
@@ -821,6 +952,20 @@ public class PlayerUIController extends BasePlayerController {
 
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
             getMainController().onPreviousClicked();
+            return true; // hide ui
+        }
+
+        return false;
+    }
+
+    private boolean handleUpSkip(int keyCode) {
+        if (getPlayer() == null || getPlayer().isOverlayShown() || getVideo() == null
+                || getVideo().belongsToShortsGroup() || !getPlayerTweaksData().isQuickSkipChaptersEnabled()) {
+            return false;
+        }
+
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            getController(SuggestionsController.class).onNextChapter();
             return true; // hide ui
         }
 
@@ -1137,10 +1282,12 @@ public class PlayerUIController extends BasePlayerController {
                 AppDialogUtil.createPlayerScreenOffDimmingCategory(getContext(), () -> {
                     prepareScreenOff();
                     applyScreenOff(PlayerUI.BUTTON_OFF);
+                    applyScreenOffTimeout(PlayerUI.BUTTON_OFF);
                 });
         OptionCategory category =
                 AppDialogUtil.createPlayerScreenOffTimeoutCategory(getContext(), () -> {
                     prepareScreenOff();
+                    applyScreenOff(PlayerUI.BUTTON_OFF);
                     applyScreenOffTimeout(PlayerUI.BUTTON_OFF);
                 });
         settingsPresenter.appendRadioCategory(dimmingCategory.title, dimmingCategory.options);

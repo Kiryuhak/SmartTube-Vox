@@ -55,6 +55,9 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
     private ProgressBarManager mProgressBarManager;
     private boolean mIsFragmentCreated;
     private boolean mFocusOnContent;
+    private boolean mInitialStartupFocusHandled;
+    private int mStartupFocusGen;
+    private Runnable mStartupFocusRunnable;
     private CrashRestorer mCrashRestorer;
 
     @Override
@@ -125,8 +128,14 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
     private void setupEventListeners() {
         getHeadersSupportFragment().setOnHeaderClickedListener(
                 (viewHolder, row) -> {
+                    if (row == null || row.getHeaderItem() == null) {
+                        return;
+                    }
                     long headerId = row.getHeaderItem().getId();
                     int newPosition = indexOf(headerId);
+                    if (newPosition < 0) {
+                        return;
+                    }
 
                     if (getHeadersSupportFragment().getSelectedPosition() != newPosition) {
                         // touch screen support
@@ -141,6 +150,9 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
 
         ((ExtendedHeadersSupportFragment) getHeadersSupportFragment()).setOnHeaderLongPressedListener(
                 (viewHolder, row) -> {
+                    if (row == null || row.getHeaderItem() == null) {
+                        return;
+                    }
                     long headerId = row.getHeaderItem().getId();
 
                     mBrowsePresenter.onSectionLongPressed((int) headerId);
@@ -170,7 +182,7 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
             }
         }
 
-        return 0;
+        return -1;
     }
 
     private void setupAdapter() {
@@ -236,11 +248,13 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
     }
 
     private int getSelectedHeaderId() {
-        if (getSelectedPosition() >= mSectionRowAdapter.size()) {
+        int pos = getSelectedPosition();
+        if (pos < 0 || pos >= mSectionRowAdapter.size()) {
             return -1;
         }
 
-        return (int) ((PageRow) mSectionRowAdapter.get(getSelectedPosition())).getHeaderItem().getId();
+        PageRow row = (PageRow) mSectionRowAdapter.get(pos);
+        return row != null && row.getHeaderItem() != null ? (int) row.getHeaderItem().getId() : -1;
     }
     
     public void updateErrorIfEmpty(ErrorFragmentData data) {
@@ -338,11 +352,68 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
             // Need select again if current header is removed previously (can't check for it right now)
             // Fallback to the last section if index above size
             setSelectedPosition(index < mSectionRowAdapter.size() ? index : mSectionRowAdapter.size() - 1, false);
+            if (!mInitialStartupFocusHandled) {
+                if (focusOnContent) {
+                    cancelPendingStartupFocus();
+                    mInitialStartupFocusHandled = true;
+                } else {
+                    focusOnSidebarOnceIfReady(0, mStartupFocusGen);
+                }
+            }
+        }
+    }
+
+    private void cancelPendingStartupFocus() {
+        mStartupFocusGen++;
+        if (mHandler != null && mStartupFocusRunnable != null) {
+            mHandler.removeCallbacks(mStartupFocusRunnable);
+            mStartupFocusRunnable = null;
+        }
+    }
+
+    private void focusOnSidebarOnceIfReady(final int attempt, final int gen) {
+        if (mHandler == null || gen != mStartupFocusGen || mInitialStartupFocusHandled) {
+            return;
+        }
+        if (mStartupFocusRunnable != null) {
+            mHandler.removeCallbacks(mStartupFocusRunnable);
+        }
+        mStartupFocusRunnable = () -> {
+            if (!isAdded() || isDetached() || getView() == null || mFocusOnContent || mInitialStartupFocusHandled || gen != mStartupFocusGen) {
+                return;
+            }
+            if (!getView().hasWindowFocus()) {
+                if (attempt < 15) {
+                    focusOnSidebarOnceIfReady(attempt + 1, gen);
+                }
+                return;
+            }
+            startHeadersTransitionSafe(true);
+            HeadersSupportFragment headers = getHeadersSupportFragment();
+            if (headers != null && headers.getView() != null) {
+                if (!headers.getView().hasFocus()) {
+                    headers.getView().requestFocus();
+                }
+                if (headers.getView().hasFocus()) {
+                    mInitialStartupFocusHandled = true;
+                    return;
+                }
+            }
+            if (attempt < 15) {
+                focusOnSidebarOnceIfReady(attempt + 1, gen);
+            }
+        };
+        if (attempt == 0) {
+            mHandler.post(mStartupFocusRunnable);
+        } else {
+            mHandler.postDelayed(mStartupFocusRunnable, 100L);
         }
     }
 
     @Override
     public void focusOnContent() {
+        cancelPendingStartupFocus();
+        mInitialStartupFocusHandled = true;
         startHeadersTransitionSafe(false);
         if (getMainFragment() != null && getMainFragment().getView() != null) {
             getMainFragment().getView().requestFocus();
@@ -441,6 +512,7 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
 
     @Override
     public void onDestroyView() {
+        cancelPendingStartupFocus();
         mSectionFragmentFactory.cleanup();
 
         super.onDestroyView();
@@ -470,6 +542,10 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
         }
 
         mIsFragmentCreated = false;
+
+        if (getTitleView() instanceof com.liskovsoft.smartyoutubetv2.tv.ui.widgets.browse.NavigateTitleView) {
+            ((com.liskovsoft.smartyoutubetv2.tv.ui.widgets.browse.NavigateTitleView) getTitleView()).applyPipParameters();
+        }
     }
 
     /**

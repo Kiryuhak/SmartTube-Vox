@@ -9,6 +9,7 @@ import {
   CANONICAL_SCHEMA,
 } from '../src/diagnostics.mjs';
 import { ReportStorage } from '../src/storage.mjs';
+import { classifyReport } from '../src/triage.mjs';
 
 const validReportV1 = {
   schema: 'vox-diagnostic-report-v1',
@@ -66,6 +67,19 @@ const validReportV2 = {
   })),
 };
 
+const validReportV3 = {
+  ...validReportV2,
+  schema: 'vox-diagnostic-report-v3',
+  startupProfile: {
+    totalStartupMs: 420,
+    stages: {
+      coldStartMs: 120,
+      networkInitMs: 80,
+      firstFrameMs: 220,
+    },
+  },
+};
+
 function createRequest(body, options = {}) {
   const url = options.url ?? 'https://diagnostics.example.com/v1/report';
   const method = options.method ?? 'POST';
@@ -112,7 +126,7 @@ test('GET /healthz returns 200 healthy status with canonical schema', async () =
   const json = await res.json();
   assert.equal(json.status, 'healthy');
   assert.equal(json.canonicalSchema, CANONICAL_SCHEMA);
-  assert.deepEqual(json.supportedSchemas, ['vox-diagnostic-report-v1', 'vox-diagnostic-report-v2']);
+  assert.deepEqual(json.supportedSchemas, ['vox-diagnostic-report-v1', 'vox-diagnostic-report-v2', 'vox-diagnostic-report-v3']);
 });
 
 test('POST /v1/report accepts valid v1 report and returns 201 with VOX- prefix reportId', async () => {
@@ -131,6 +145,16 @@ test('POST /v1/report accepts valid v2 report with 50 safeRecentEvents', async (
   const json = await res.json();
   assert.equal(json.status, 'ok');
   assert.equal(json.schema, 'vox-diagnostic-report-v2');
+  assert.match(json.reportId, /^VOX-A-[A-Z0-9]+$/);
+});
+
+test('POST /v1/report accepts valid v3 report with startupProfile', async () => {
+  const req = createRequest(validReportV3);
+  const res = await handleRequest(req);
+  assert.equal(res.status, 201);
+  const json = await res.json();
+  assert.equal(json.status, 'ok');
+  assert.equal(json.schema, 'vox-diagnostic-report-v3');
   assert.match(json.reportId, /^VOX-A-[A-Z0-9]+$/);
 });
 
@@ -394,4 +418,272 @@ test('Admin UI and Admin API list, auth check, stats, issues, PATCH status and D
   // Verify report is deleted
   const getDeletedRes = await handleRequest(getReq, env, customStorage);
   assert.equal(getDeletedRes.status, 404);
+});
+
+test('AutoBetaKnownTriggerGetsSignatureTest: triggerEvent gives explicit signature and category', async () => {
+  const autoBetaReport = {
+    schema: 'vox-diagnostic-report-v3',
+    timestamp: Date.now(),
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Android TV',
+    manufacturer: 'Google',
+    model: 'Chromecast',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    triggerEvent: 'OTA_RATE_LIMIT',
+    safeRecentEvents: [
+      {
+        timestamp: Date.now() - 50000,
+        level: 'WARNING',
+        category: 'OTA',
+        code: 'OTA_RATE_LIMIT',
+        message: 'Rate limit encountered'
+      }
+    ]
+  };
+
+  const sig = generateErrorSignature(autoBetaReport);
+  assert.equal(sig, 'OTA|OTA_RATE_LIMIT|ANDROID_TV_API34');
+
+  const customStorage = new ReportStorage();
+  const req = createRequest(autoBetaReport);
+  const res = await handleRequest(req, {}, customStorage);
+  assert.equal(res.status, 201);
+  const json = await res.json();
+  const saved = await customStorage.getReportById(json.reportId);
+  assert.equal(saved.error_category, 'OTA');
+  assert.equal(saved.error_signature, 'OTA|OTA_RATE_LIMIT|ANDROID_TV_API34');
+});
+
+test('AutoBetaEmptySignatureFallbackTest: empty/healthy AUTO_BETA gets fallback signature, never empty string', async () => {
+  const healthyAutoBeta = {
+    schema: 'vox-diagnostic-report-v3',
+    timestamp: Date.now(),
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Android TV',
+    manufacturer: 'Google',
+    model: 'Chromecast',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    safeRecentEvents: [
+      {
+        timestamp: Date.now(),
+        level: 'INFO',
+        category: 'SYSTEM',
+        code: 'APP_RESUMED',
+        message: 'App is healthy'
+      }
+    ]
+  };
+
+  const sig = generateErrorSignature(healthyAutoBeta);
+  assert.equal(sig, 'SYSTEM|AUTO_BETA_ROUTINE|ANDROID_TV_API34');
+  assert.notEqual(sig, '');
+
+  const customStorage = new ReportStorage();
+  const req = createRequest(healthyAutoBeta);
+  const res = await handleRequest(req, {}, customStorage);
+  assert.equal(res.status, 201);
+  const json = await res.json();
+  const saved = await customStorage.getReportById(json.reportId);
+  assert.equal(saved.error_signature, 'SYSTEM|AUTO_BETA_ROUTINE|ANDROID_TV_API34');
+});
+
+test('RecoveredRateLimitNotPrimaryTest: recovered error is not chosen as primary when followed by success', async () => {
+  const recoveredReport = {
+    schema: 'vox-diagnostic-report-v3',
+    timestamp: Date.now(),
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Android TV',
+    manufacturer: 'Google',
+    model: 'Chromecast',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    safeRecentEvents: [
+      {
+        timestamp: Date.now() - 40000,
+        level: 'WARNING',
+        category: 'OTA',
+        code: 'OTA_RATE_LIMIT',
+        message: 'Rate limited 40s ago'
+      },
+      {
+        timestamp: Date.now() - 5000,
+        level: 'INFO',
+        category: 'OTA',
+        code: 'OTA_NO_UPDATE',
+        message: 'Current version is latest'
+      }
+    ]
+  };
+
+  const classified = classifyReport(recoveredReport);
+  const rateLimitEv = classified.events.find(e => e.event === 'OTA_RATE_LIMIT');
+  assert.equal(rateLimitEv.recovered, true);
+  assert.equal(rateLimitEv.recoveryEvent, 'OTA_NO_UPDATE');
+
+  const sig = generateErrorSignature(recoveredReport);
+  assert.equal(sig, 'SYSTEM|AUTO_BETA_ROUTINE|ANDROID_TV_API34');
+});
+
+test('CurrentSuccessBeatsHistoricalFailureTest: historical unrecovered failure vs current session success', async () => {
+  const now = Date.now();
+  const reportWithHistoricalError = {
+    schema: 'vox-diagnostic-report-v3',
+    timestamp: now,
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Android TV',
+    manufacturer: 'Google',
+    model: 'Chromecast',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    playbackSessionId: 42,
+    safeRecentEvents: [
+      {
+        timestamp: now - 3600000, // 1 hour ago
+        level: 'ERROR',
+        category: 'OTA',
+        code: 'OTA_FAILED',
+        message: 'Historical failure'
+      },
+      {
+        timestamp: now,
+        level: 'INFO',
+        category: 'OTA',
+        code: 'OTA_NO_UPDATE',
+        message: 'Update succeeded recently'
+      }
+    ]
+  };
+
+  const classified = classifyReport(reportWithHistoricalError);
+  const otaFail = classified.events.find(e => e.event === 'OTA_FAILED');
+  assert.equal(otaFail.recovered, true);
+  assert.equal(classified.primaryEvent, null);
+  assert.ok(['INFO', 'LOW'].includes(classified.severity));
+});
+
+test('TriggerEventPopulatesTopLevelClassificationTest: VOX-1D88100B HUD_STATE_INCONSISTENT populates top-level errorCategory and errorSignature', async () => {
+  const report1D88100B = {
+    schema: 'vox-diagnostic-report-v3',
+    reportId: 'VOX-1D88100B',
+    timestamp: 1776007200926,
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Google TV',
+    manufacturer: 'TCL',
+    model: 'Smart TV Pro',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    triggerEvent: 'HUD_STATE_INCONSISTENT',
+    incidentSummary: {
+      triggerCode: 'HUD_STATE_INCONSISTENT',
+      normalizedSignature: 'HUD_STATE_INCONSISTENT|none|none',
+      repeatCount: 1,
+    },
+    safeRecentEvents: [
+      {
+        timestamp: 1776007200000,
+        level: 'ERROR',
+        category: 'DOWNLOAD',
+        code: 'DOWNLOAD_STATE_INCONSISTENT',
+        message: 'Download completed state invariant violated for p37-resume-rick-1776007200926',
+      },
+    ],
+  };
+
+  const customStorage = new ReportStorage();
+  const req = createRequest(report1D88100B);
+  const res = await handleRequest(req, {}, customStorage);
+  assert.equal(res.status, 201);
+  const saved = await customStorage.getReportById('VOX-1D88100B');
+  assert.equal(saved.error_category, 'UI');
+  assert.equal(saved.error_signature, 'UI|HUD_STATE_INCONSISTENT|GOOGLE_TV_API34');
+  assert.equal(saved.payload.errorCategory, 'UI');
+  assert.equal(saved.payload.errorSignature, 'UI|HUD_STATE_INCONSISTENT|GOOGLE_TV_API34');
+});
+
+test('LatestOtaSuccessBeatsOlderOtaFailureTest: VOX-2921BEB6 newest-first OTA_NO_UPDATE recovers older OTA_FAILED', async () => {
+  const now = 1776042073587;
+  const report2921BEB6 = {
+    schema: 'vox-diagnostic-report-v3',
+    reportId: 'VOX-2921BEB6',
+    timestamp: now,
+    appVersion: '32.56-vox.8.2-beta.2',
+    platform: 'Google TV',
+    manufacturer: 'Google',
+    model: 'sdk_google_atv64_amati_x86_64',
+    sdkInt: 34,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    triggerEvent: 'OTA_FAILED',
+    // Newest-first order as produced by Android VoxLogStore.getRecentEvents()
+    safeRecentEvents: [
+      {
+        timestamp: now,
+        level: 'INFO',
+        category: 'OTA',
+        code: 'OTA_NO_UPDATE',
+        message: 'Current version is up to date',
+      },
+      {
+        timestamp: now - 10,
+        level: 'INFO',
+        category: 'OTA',
+        code: 'OTA_CHECK_COMPLETED',
+        message: 'OTA check completed HTTP 200',
+      },
+      {
+        timestamp: now - 1098000,
+        level: 'ERROR',
+        category: 'OTA',
+        code: 'OTA_FAILED',
+        message: 'Older OTA check failed',
+      },
+    ],
+  };
+
+  const classified = classifyReport(report2921BEB6);
+  const otaFail = classified.events.find(e => e.event === 'OTA_FAILED');
+  assert.equal(otaFail.recovered, true);
+  assert.equal(classified.primaryEvent, null);
+  assert.equal(classified.signature, 'SYSTEM|AUTO_BETA_ROUTINE|GOOGLE_TV_API34');
+});
+
+test('MachineSignatureNeverUsesLocalizedRussianPlatformTest & SyntheticTestReportMarkedIgnoredTest: VOX-4E952DB7 Robolectric normalized to UNKNOWN_PLATFORM and IGNORED_TEST', async () => {
+  const report4E952DB7 = {
+    schema: 'vox-diagnostic-report-v3',
+    reportId: 'VOX-4E952DB7',
+    timestamp: 1776037065848,
+    appVersion: '32.56-vox.8-dev',
+    platform: 'Неизвестная платформа',
+    manufacturer: 'unknown',
+    model: 'robolectric',
+    sdkInt: 27,
+    reportPurpose: 'AUTO_BETA',
+    autoSubmitted: true,
+    triggerEvent: 'PLAYER_REBUFFER',
+    safeRecentEvents: [
+      {
+        timestamp: 1776037065000,
+        level: 'WARNING',
+        category: 'PLAYER',
+        code: 'PLAYER_REBUFFER',
+        message: 'Playback rebuffering detected',
+      },
+    ],
+  };
+
+  const customStorage = new ReportStorage();
+  const req = createRequest(report4E952DB7);
+  const res = await handleRequest(req, {}, customStorage);
+  assert.equal(res.status, 201);
+  const saved = await customStorage.getReportById('VOX-4E952DB7');
+  assert.equal(saved.error_signature, 'PLAYER|PLAYER_REBUFFER|UNKNOWN_PLATFORM_API27');
+  assert.ok(!saved.error_signature.includes('НЕИЗВЕСТНАЯ'));
+  assert.equal(saved.report_purpose, 'TEST');
+  assert.equal(saved.status, 'IGNORED_TEST');
 });

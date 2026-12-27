@@ -84,6 +84,10 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
         return sInstance;
     }
 
+    public static void unhold() {
+        sInstance = null;
+    }
+
     @Override
     public void onViewInitialized() {
         super.onViewInitialized();
@@ -139,12 +143,36 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     }
 
     public boolean isRunningInBackground() {
-        return getView() != null &&
-                getView().isEngineBlocked() &&
-                //getView().getBackgroundMode() != PlayerEngine.BACKGROUND_MODE_DEFAULT &&
-                getView().isEngineInitialized() &&
-                !getViewManager().isPlayerInForeground() &&
-                getContext() instanceof Activity && Utils.checkActivity((Activity) getContext()); // Check that activity is not in Finishing state
+        if (com.liskovsoft.smartyoutubetv2.common.misc.BackgroundPlaybackService.isRunning()) {
+            return true;
+        }
+
+        if (getView() == null || !getView().isEngineBlocked() || !getView().isEngineInitialized()) {
+            return false;
+        }
+
+        if (getViewManager().isPlayerInForeground()) {
+            return false;
+        }
+
+        if (!isInPipMode() && getContext() != null
+                && com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData.instance(getContext()).getBackgroundMode()
+                == com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData.BACKGROUND_MODE_DEFAULT) {
+            return false;
+        }
+
+        Context ctx = getContext();
+        if (ctx instanceof Activity) {
+            return Utils.checkActivity((Activity) ctx);
+        }
+
+        return true;
+    }
+
+    public void clearEndedSessionIfNotBackground() {
+        if (!isRunningInBackground()) {
+            mVideo = null;
+        }
     }
 
     public boolean isInPipMode() {
@@ -217,7 +245,17 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     }
 
     public Activity getActivity() {
-        return getContext() instanceof Activity ? (Activity) getContext() : null;
+        Context ctx = getContext();
+        if (ctx instanceof Activity) {
+            return (Activity) ctx;
+        }
+        while (ctx instanceof android.content.ContextWrapper) {
+            if (ctx instanceof Activity) {
+                return (Activity) ctx;
+            }
+            ctx = ((android.content.ContextWrapper) ctx).getBaseContext();
+        }
+        return null;
     }
 
     @SuppressWarnings("unchecked")
@@ -243,6 +281,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     @Override
     public void onFinish() {
         process(PlayerEventListener::onFinish);
+        clearEndedSessionIfNotBackground();
     }
 
     @Override
@@ -279,6 +318,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
     @Override
     public void onViewDestroyed() {
         process(ViewEventListener::onViewDestroyed);
+        clearEndedSessionIfNotBackground();
     }
 
     @Override
@@ -316,6 +356,7 @@ public class PlaybackPresenter extends BasePresenter<PlaybackView> implements Pl
         getTickleManager().removeListener(this);
 
         process(PlayerEventListener::onEngineReleased);
+        clearEndedSessionIfNotBackground();
     }
 
     @Override

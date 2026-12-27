@@ -14,6 +14,7 @@ import com.liskovsoft.mediaserviceinterfaces.data.MediaItem;
 import com.liskovsoft.smartyoutubetv2.common.vox.channelgroup.VoxChannelGroup;
 import com.liskovsoft.smartyoutubetv2.common.vox.channelgroup.VoxChannelGroupManager;
 import com.liskovsoft.smartyoutubetv2.common.vox.channelgroup.VoxFilteredMediaGroup;
+import com.liskovsoft.youtubeapi.service.data.YouTubeMediaGroup;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.locale.LocaleUtility;
 import com.liskovsoft.sharedutils.mylogger.Log;
@@ -65,7 +66,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import io.reactivex.Observable;
 import io.reactivex.disposables.Disposable;
 
-public class BrowsePresenter extends BasePresenter<BrowseView> implements SectionPresenter, VideoGroupPresenter, AccountChangeListener {
+public class BrowsePresenter extends BasePresenter<BrowseView> implements SectionPresenter, VideoGroupPresenter, AccountChangeListener, VoxChannelGroupManager.OnGroupsChangedListener {
     private static final String TAG = BrowsePresenter.class.getSimpleName();
     public static final int TYPE_DOWNLOADED = 23;
     @SuppressLint("StaticFieldLeak")
@@ -134,9 +135,20 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         // Move default focus
         int selectedSectionIndex = findSectionIndex(mCurrentSection != null ? mCurrentSection.getId() : mBootstrapSectionId);
         mBootstrapSectionId = -1;
-        getView().selectSection(selectedSectionIndex != -1 ? selectedSectionIndex : mBootSectionIndex, true);
+        boolean isFreshStartup = selectedSectionIndex == -1;
+        boolean focusOnContent = !isFreshStartup
+                || getGeneralData().getStartupFocusTarget() != com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData.STARTUP_FOCUS_SIDEBAR;
+        getView().selectSection(isFreshStartup ? mBootSectionIndex : selectedSectionIndex, focusOnContent);
 
         checkYandexOnboarding();
+
+        try {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxHeartbeatManager.getInstance(getContext()).notifyUserActivity();
+        } catch (Exception ignored) {}
+
+        try {
+            VoxChannelGroupManager.instance(getContext()).addListener(this);
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -497,7 +509,17 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             return group;
         }
 
-        Set<String> channelIds = manager.getChannelIdsInGroup(selectedGroupId);
+        List<String> orderedIds = manager.getOrderedChannelIdsInGroup(selectedGroupId);
+        if (orderedIds == null || orderedIds.isEmpty()) {
+            return new VoxFilteredMediaGroup(group, Collections.emptyList());
+        }
+
+        Set<String> channelIds = new java.util.HashSet<>(orderedIds);
+        Map<String, Integer> orderIndexMap = new HashMap<>();
+        for (int i = 0; i < orderedIds.size(); i++) {
+            orderIndexMap.put(orderedIds.get(i), i);
+        }
+
         List<MediaItem> filtered = new ArrayList<>();
         for (MediaItem item : group.getMediaItems()) {
             if (item == null) {
@@ -513,7 +535,31 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
             }
         }
 
+        // Строго сохраняем заданный пользователем порядок каналов в группе
+        Collections.sort(filtered, (a, b) -> {
+            int idxA = getChannelOrderIndex(a, orderIndexMap);
+            int idxB = getChannelOrderIndex(b, orderIndexMap);
+            return Integer.compare(idxA, idxB);
+        });
+
         return new VoxFilteredMediaGroup(group, filtered);
+    }
+
+    private int getChannelOrderIndex(MediaItem item, Map<String, Integer> orderIndexMap) {
+        if (item == null) return Integer.MAX_VALUE;
+        String id = item.getChannelId();
+        if (id != null && orderIndexMap.containsKey(id)) {
+            return orderIndexMap.get(id);
+        }
+        String title = item.getTitle();
+        if (title != null && orderIndexMap.containsKey(title)) {
+            return orderIndexMap.get(title);
+        }
+        String author = item.getAuthor();
+        if (author != null && orderIndexMap.containsKey(author)) {
+            return orderIndexMap.get(author);
+        }
+        return Integer.MAX_VALUE;
     }
 
     public void updateChannelSectionTitle() {
@@ -578,6 +624,18 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         disposeActions();
         saveSelectedItems();
         VotOnboardingHelper.dismiss();
+        try {
+            VoxChannelGroupManager.instance(getContext()).removeListener(this);
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onGroupsChanged() {
+        VoxChannelGroupManager manager = VoxChannelGroupManager.instance(getContext());
+        if (manager.getSelectedGroupId() != null) {
+            updateChannelSorting();
+            refreshCurrentSection();
+        }
     }
 
     @Override
@@ -595,6 +653,13 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         }
 
         mCurrentVideo = item;
+        if (!isDownloadedSection() && item != null && !item.isLocal && !item.isLive && item.videoId != null) {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver
+                    .instance().prefetchOnFocusDebounced(getContext(), item.videoId, 120L);
+        } else {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver
+                    .instance().cancelPendingDebounce();
+        }
     }
 
     @Override
@@ -604,8 +669,16 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         }
 
         if (isDownloadedSection()) {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver
+                    .instance().cancelPendingDebounce();
             onDownloadedItemClicked(item);
             return;
+        }
+
+        if (item != null && !item.isLocal && !item.isLive && item.videoId != null) {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver resolver =
+                    com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver.instance();
+            resolver.prefetchIfEnabled(resolver.resolveScope(getContext(), item.videoId));
         }
 
         // Check that channels new look enabled and we're on the first columnAdd commentMore actions
@@ -965,15 +1038,39 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         }
 
         BrowseSection newSection = new BrowseSection(title.hashCode(), title, BrowseSection.TYPE_ERROR, resId, false, data);
-        Helpers.removeIf(mErrorSections, section -> section.getId() == newSection.getId());
+        Helpers.removeIf(mErrorSections, section -> title.equals(section.getTitle()) || (section.getTitle() == null && section.getId() == newSection.getId()));
         mErrorSections.add(newSection);
         getView().addSection(0, newSection);
     }
 
     private void appendToSections(String title, int resId, ErrorFragmentData data) {
         int id = title.hashCode();
-        Helpers.removeIf(mSections, section -> section.getId() == id);
+        Helpers.removeIf(mSections, section -> title.equals(section.getTitle()) || (section.getTitle() == null && section.getId() == id));
         mSections.add(new BrowseSection(id, title, BrowseSection.TYPE_ERROR, resId, false, data));
+    }
+
+    public void unpinItem(String title) {
+        if (title == null) {
+            return;
+        }
+
+        int sectionId = title.hashCode();
+        BrowseSection target;
+        do {
+            target = null;
+            for (BrowseSection section : mErrorSections) {
+                if (title.equals(section.getTitle()) || (section.getTitle() == null && section.getId() == sectionId)) {
+                    target = section;
+                    break;
+                }
+            }
+            if (target != null) {
+                mErrorSections.remove(target);
+                if (getView() != null) {
+                    getView().removeSection(target);
+                }
+            }
+        } while (target != null);
     }
 
     public void unpinItem(Video item) {
@@ -1066,6 +1163,23 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
         videoGroup.setTitle(section.getTitle());
         getView().updateSection(videoGroup);
         getView().showProgressBar(false);
+    }
+
+    public void showDebugSyntheticTile(Video tile) {
+        if (tile == null || getView() == null) {
+            return;
+        }
+        BrowseSection section = getCurrentSection();
+        if (section == null) {
+            section = new BrowseSection(0, "VOX QA", BrowseSection.TYPE_GRID, 0);
+        }
+        VideoGroup videoGroup = VideoGroup.from(Collections.singletonList(tile), section);
+        videoGroup.setAction(VideoGroup.ACTION_REPLACE);
+        videoGroup.setId(videoGroup.hashCode());
+        videoGroup.setTitle(section.getTitle());
+        getView().updateSection(videoGroup);
+        getView().showProgressBar(false);
+        getView().focusOnContent();
     }
 
     private void updateVideoRows(BrowseSection section, Observable<List<MediaGroup>> groups, boolean authCheck) {
@@ -1432,14 +1546,30 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
 
     private Observable<MediaGroup> createPinnedGridAction(Video item) {
         if (item.channelGroupId != null) {
-            return getContentService().getRssFeedObserve(ChannelGroupServiceWrapper.instance(getContext()).findChannelIdsForGroup(item.channelGroupId));
+            String[] channelIds = ChannelGroupServiceWrapper.instance(getContext()).findChannelIdsForGroup(item.channelGroupId);
+            if (channelIds == null || channelIds.length == 0) {
+                List<String> voxIds = VoxChannelGroupManager.instance(getContext()).getOrderedChannelIdsInGroup(item.channelGroupId);
+                if (voxIds != null && !voxIds.isEmpty()) {
+                    channelIds = voxIds.toArray(new String[0]);
+                }
+            }
+
+            if (channelIds == null || channelIds.length == 0) {
+                YouTubeMediaGroup emptyGroup = new YouTubeMediaGroup(MediaGroup.TYPE_CHANNEL_UPLOADS);
+                emptyGroup.setTitle(item.getTitle());
+                emptyGroup.setMediaItems(new ArrayList<>());
+                return Observable.just(emptyGroup);
+            }
+
+            return getContentService().getRssFeedObserve(channelIds);
         }
 
         return ChannelUploadsPresenter.instance(getContext()).obtainUploadsObservable(item);
     }
 
     private Observable<List<MediaGroup>> createPinnedRowAction(Video item) {
-        return ChannelPresenter.instance(getContext()).obtainChannelObservable(item.channelId);
+        String chId = item.channelId != null ? item.channelId : item.getChannelIdOrName();
+        return ChannelPresenter.instance(getContext()).obtainChannelObservable(chId);
     }
 
     /**
@@ -1558,7 +1688,7 @@ public class BrowsePresenter extends BasePresenter<BrowseView> implements Sectio
     }
 
     private boolean enableRows(Video item) {
-        return getMainUIData().isPinnedChannelRowsEnabled() && item.hasChannel() && !item.isPlaylistAsChannel();
+        return getMainUIData().isPinnedChannelRowsEnabled() && (item.hasChannel() || item.getChannelIdOrName() != null) && !item.isPlaylistAsChannel() && item.channelGroupId == null;
     }
 
     private void handleLoadError(Throwable error) {

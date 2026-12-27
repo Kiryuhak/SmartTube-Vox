@@ -11,6 +11,7 @@ import com.google.android.exoplayer2.Format;
 import com.google.android.exoplayer2.offline.FilterableManifest;
 import com.google.android.exoplayer2.offline.StreamKey;
 import com.google.android.exoplayer2.source.sabr.parser.SabrStream;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrStreamError;
 import com.google.android.exoplayer2.source.sabr.parser.misc.EnabledTrackTypes;
 import com.google.android.exoplayer2.source.sabr.parser.misc.Utils;
 import com.google.android.exoplayer2.source.sabr.parser.models.FormatSelector;
@@ -89,6 +90,7 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
     private final String poToken;
     private final ClientInfo clientInfo;
     private final Map<Integer, SabrStream> sabrStreams;
+    private final boolean isLiveDvrDisabled;
     private int sabrRequestNumber = -1;
     private final FormatSelector emptySelector;
 
@@ -130,6 +132,30 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
             String videoId,
             ClientInfo clientInfo,
             @Nullable String visitorCookie) {
+        this(availabilityStartTimeMs, durationMs, minBufferTimeMs, dynamic, minUpdatePeriodMs,
+                timeShiftBufferDepthMs, suggestedPresentationDelayMs, publishTimeMs, periods,
+                serverAbrStreamingUrl, videoPlaybackUstreamerConfig, poToken, videoId,
+                clientInfo, visitorCookie, false);
+    }
+
+    public SabrManifest(
+            long availabilityStartTimeMs,
+            long durationMs,
+            long minBufferTimeMs,
+            boolean dynamic,
+            long minUpdatePeriodMs,
+            long timeShiftBufferDepthMs,
+            long suggestedPresentationDelayMs,
+            long publishTimeMs,
+            List<Period> periods,
+            String serverAbrStreamingUrl,
+            String videoPlaybackUstreamerConfig,
+            String poToken,
+            String videoId,
+            ClientInfo clientInfo,
+            @Nullable String visitorCookie,
+            boolean isLiveDvrDisabled) {
+        this.isLiveDvrDisabled = isLiveDvrDisabled;
         this.availabilityStartTimeMs = availabilityStartTimeMs;
         this.durationMs = durationMs;
         this.minBufferTimeMs = minBufferTimeMs;
@@ -176,6 +202,18 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         return videoId;
     }
 
+    public final boolean isPinnedToLiveEdge() {
+        return dynamic && isLiveDvrDisabled;
+    }
+
+    public ClientInfo getClientInfo() {
+        return clientInfo;
+    }
+
+    public String getClientName() {
+        return clientInfo != null && clientInfo.getClientName() != null ? clientInfo.getClientName().name() : null;
+    }
+
     public synchronized SabrStream getSabrStream(int trackType) {
         SabrStream sabrStream = sabrStreams.get(trackType);
 
@@ -220,6 +258,62 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         return true;
     }
 
+    /**
+     * @return target length of a live segment or -1 if unknown yet (no streams created)
+     */
+    public synchronized long getLiveSegmentDurationMs() {
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            return sabrStream.getLiveSegmentDurationMs();
+        }
+
+        return -1;
+    }
+
+    /**
+     * @return position to start a live stream from or -1 if unknown yet
+     */
+    public synchronized long getLiveStartPositionMs() {
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            long positionMs = sabrStream.getLiveStartPositionMs();
+
+            if (positionMs != -1) {
+                return positionMs;
+            }
+        }
+
+        return -1;
+    }
+
+    /**
+     * @return latest known live edge position or -1 if unknown yet
+     */
+    public synchronized long getLiveEdgeMs() {
+        long result = -1;
+
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            result = Math.max(result, sabrStream.getLiveEdgeMs());
+        }
+
+        return result;
+    }
+
+    /**
+     * The player timeline is the absolute stream time.
+     * but only the last part of it can be rewound (the DVR ["archive"] window).
+     * This is where that part starts.
+     *
+     * @return start of the seekable window or -1 if unknown yet
+     */
+    public synchronized long getLiveWindowStartMs() {
+        long result = -1;
+
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            result = Math.max(result, sabrStream.getMinSeekableTimeMs());
+        }
+
+        return result;
+    }
+
     public int getSabrRequestNumber() {
         return sabrRequestNumber;
     }
@@ -232,6 +326,14 @@ public class SabrManifest implements FilterableManifest<SabrManifest> {
         }
 
         return Utils.updateQuery(activeStream.getUrl(), "rn", ++sabrRequestNumber);
+    }
+
+    public SabrStreamError getUnthrownError() {
+        for (SabrStream sabrStream : sabrStreams.values()) {
+            return sabrStream.getUnthrownError();
+        }
+
+        return null;
     }
 
     public VideoPlaybackAbrRequest createVideoPlaybackAbrRequest(int trackType, boolean isInit) {

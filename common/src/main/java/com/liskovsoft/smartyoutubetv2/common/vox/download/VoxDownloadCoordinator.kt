@@ -156,6 +156,24 @@ class VoxDownloadCoordinator(
             addListener(request.downloadId, listener)
         }
 
+        val duplicateCompleted = repository.findDuplicateCompleted(request.videoId, request.translationMode)
+        if (duplicateCompleted != null) {
+            if (listener != null) {
+                addListener(duplicateCompleted.downloadId, listener)
+                notifyStateChange(duplicateCompleted)
+            }
+            return duplicateCompleted.downloadId
+        }
+
+        val duplicateActive = repository.findDuplicateActive(request.videoId, request.translationMode)
+        if (duplicateActive != null) {
+            if (listener != null) {
+                addListener(duplicateActive.downloadId, listener)
+                notifyProgress(duplicateActive)
+            }
+            return duplicateActive.downloadId
+        }
+
         val existing = repository.getJob(request.downloadId)
         if (existing?.state == VoxDownloadState.COMPLETED) return request.downloadId
         val job = if (existing != null) {
@@ -275,6 +293,9 @@ class VoxDownloadCoordinator(
         if (wasActive) {
             processNextQueuedJob()
         }
+        if (!hasActiveDownloads()) {
+            com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxTransientStatusCoordinator.notifyDownloadActive(false)
+        }
     }
 
     /**
@@ -322,6 +343,9 @@ class VoxDownloadCoordinator(
         if (wasActive) {
             processNextQueuedJob()
         }
+        if (!hasActiveDownloads()) {
+            com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxTransientStatusCoordinator.notifyDownloadActive(false)
+        }
     }
 
     /**
@@ -329,7 +353,7 @@ class VoxDownloadCoordinator(
      */
     fun deleteDownload(downloadId: String): Boolean {
         val job = repository.getJob(downloadId) ?: return false
-        if (isJobActive(downloadId) || VoxDownloadServicePolicy.isActiveState(job.state)) return false
+        if (isJobActive(downloadId) || (VoxDownloadServicePolicy.isActiveState(job.state) && job.state != VoxDownloadState.MUXED)) return false
         if (!job.publishedUri.isNullOrBlank()) {
             val removed = try { publisher?.deletePublishedFile(job.publishedUri) ?: false }
                 catch (ignored: Exception) { false }
@@ -354,11 +378,39 @@ class VoxDownloadCoordinator(
 
     fun findFailedJob(videoId: String): VoxDownloadJob? = repository.findFailedJobByVideoId(videoId)
 
+    fun reloadFromDiskForTest() {
+        repository.restoreJobsFromStorage()
+    }
+
+    /**
+     * Самовосстановление метаданных: если видео отмечено как переведённое (hasTranslatedAudio=true),
+     * но при локальном открытии дорожка перевода отсутствует или повреждена, сбрасываем флаг
+     * и сохраняем исправленное состояние, чтобы ошибка не повторялась при следующих запусках.
+     */
+    fun selfHealMissingTranslatedAudio(videoId: String): Boolean {
+        val job = repository.findCompletedJobByVideoId(videoId) ?: repository.findJobByVideoId(videoId) ?: return false
+        if (!job.hasTranslatedAudio) return false
+        job.hasTranslatedAudio = false
+        job.translationState = VoxDownloadTranslationState.NONE
+        job.fallbackReason = "TRANSLATED_TRACK_MISSING_SELF_HEALED"
+        repository.persistJob(job, job.state)
+        VoxSafeLogger.w(
+            VoxLogCategory.DOWNLOAD,
+            VoxLogCode.LOCAL_TRANSLATED_METADATA_HEALED,
+            "Self-healed stale hasTranslatedAudio metadata for local video without translated track",
+            mapOf("videoId" to videoId, "downloadId" to job.downloadId)
+        )
+        notifyStateChange(job)
+        return true
+    }
+
     fun isPublishedFileAvailable(job: VoxDownloadJob): Boolean {
         return publisher?.isPublishedFileAvailable(job.publishedUri) ?: false
     }
 
     fun isJobActive(downloadId: String): Boolean = scheduledJobs.contains(downloadId)
+
+    fun hasActiveDownloads(): Boolean = activeJobId != null || scheduledJobs.isNotEmpty() || pendingQueue.isNotEmpty()
 
     fun getProcessingJob(): VoxDownloadJob? = activeJobId?.let { repository.getJob(it) }
 
@@ -431,6 +483,7 @@ class VoxDownloadCoordinator(
     }
 
     private fun scheduleJobExecution(job: VoxDownloadJob) {
+        com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxTransientStatusCoordinator.notifyDownloadActive(true)
         val added = scheduledJobs.add(job.downloadId)
         val generation = job.generation.get()
         if (!added) return
@@ -439,7 +492,12 @@ class VoxDownloadCoordinator(
                 val stale = isStale(job, generation)
                 if (!stale) executeJob(job)
             }
-            finally { scheduledJobs.remove(job.downloadId) }
+            finally {
+                scheduledJobs.remove(job.downloadId)
+                if (!hasActiveDownloads()) {
+                    com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxTransientStatusCoordinator.notifyDownloadActive(false)
+                }
+            }
         }
     }
 
@@ -477,6 +535,7 @@ class VoxDownloadCoordinator(
                 if (output.length() != job.finalFileBytes) {
                     throw VoxDownloadException(VoxDownloadErrorCode.STORAGE_ERROR, "Final file size changed")
                 }
+                storage.cleanTrackSourcesAfterMux(downloadId)
                 publishCompletedFile(job, expectedGen, output)
                 return
             }
@@ -524,12 +583,14 @@ class VoxDownloadCoordinator(
             val videoStream = if (job.videoProgress.state != VoxTrackState.COMPLETED) {
                 streamResolver.resolveVideoStream(job.request.videoId, job.request.qualityPreference)
             } else null
-            if (videoStream != null && videoStream.height > 0) {
-                job.actualVideoHeight = videoStream.height
-                job.actualQuality = "${videoStream.height}p"
-                if (job.request.qualityPreference != VoxQualityPreference.QUALITY_AUTO &&
-                    videoStream.height < job.request.qualityPreference.maxResolution) {
-                    job.fallbackReason = "Качество снижено до ${videoStream.height}p (запрошено ${job.request.qualityPreference.label})"
+            if (videoStream != null && (videoStream.height > 0 || videoStream.width > 0)) {
+                val effRes = VoxDownloadFallbackPolicy.getEffectiveResolution(videoStream.width, videoStream.height)
+                job.actualVideoHeight = if (effRes > 0) effRes else videoStream.height
+                job.actualQuality = if (effRes > 0) "${effRes}p" else "${videoStream.height}p"
+                if (job.request.qualityPreference == VoxQualityPreference.QUALITY_AUTO) {
+                    job.fallbackReason = "Выбрано наилучшее доступное: ${job.actualQuality}"
+                } else {
+                    job.fallbackReason = null
                 }
                 repository.persistJob(job)
             }
@@ -601,6 +662,10 @@ class VoxDownloadCoordinator(
 
                 if (isStale(job, expectedGen)) return
 
+                job.updateState(VoxDownloadState.CONNECTING)
+                job.lastOperation = "CONNECTING"
+                notifyStateChange(job)
+
                 // Устанавливаем общее состояние параллельной загрузки медиа
                 job.updateState(VoxDownloadState.DOWNLOADING_MEDIA)
                 job.lastOperation = "DOWNLOAD_MEDIA_PARALLEL"
@@ -641,7 +706,13 @@ class VoxDownloadCoordinator(
                             onStallDetected = {
                                 job.stallEventsCount++
                                 job.networkReconnectCount++
-                            }
+                            },
+                            onForensicsCollected = { forensics ->
+                                job.videoHost = forensics.safeHost
+                                job.videoForensics = forensics
+                                job.hostFamily = forensics.hostFamily.label
+                            },
+                            resourceType = "VIDEO"
                         )
 
                         if (!targetFile.exists() || targetFile.length() <= 0L) {
@@ -657,7 +728,7 @@ class VoxDownloadCoordinator(
                             videoStream.contentLength ?: targetFile.length(),
                             VoxTrackState.COMPLETED
                         )
-                        job.videoElapsedMs = System.currentTimeMillis() - t0
+                        job.videoElapsedMs = Math.max(1L, System.currentTimeMillis() - t0)
                         VoxSafeLogger.i(
                             VoxLogCategory.DOWNLOAD,
                             VoxLogCode.DOWNLOAD_VIDEO_COMPLETED,
@@ -691,7 +762,15 @@ class VoxDownloadCoordinator(
                             onStallDetected = {
                                 job.stallEventsCount++
                                 job.networkReconnectCount++
-                            }
+                            },
+                            onForensicsCollected = { forensics ->
+                                job.audioHost = forensics.safeHost
+                                job.audioForensics = forensics
+                                if (job.hostFamily == null) {
+                                    job.hostFamily = forensics.hostFamily.label
+                                }
+                            },
+                            resourceType = "AUDIO"
                         )
 
                         if (!targetFile.exists() || targetFile.length() <= 0L) {
@@ -707,7 +786,7 @@ class VoxDownloadCoordinator(
                             originalAudioStream.contentLength ?: targetFile.length(),
                             VoxTrackState.COMPLETED
                         )
-                        job.audioElapsedMs = System.currentTimeMillis() - t0
+                        job.audioElapsedMs = Math.max(1L, System.currentTimeMillis() - t0)
                         VoxSafeLogger.i(
                             VoxLogCategory.DOWNLOAD,
                             VoxLogCode.DOWNLOAD_AUDIO_COMPLETED,
@@ -752,7 +831,12 @@ class VoxDownloadCoordinator(
                             onStallDetected = {
                                 job.stallEventsCount++
                                 job.networkReconnectCount++
-                            }
+                            },
+                            onForensicsCollected = { forensics ->
+                                job.translationHost = forensics.safeHost
+                                job.translationForensics = forensics
+                            },
+                            resourceType = "TRANSLATED_AUDIO"
                         )
 
                         if (!targetFile.exists() || targetFile.length() <= 0L) {
@@ -769,7 +853,7 @@ class VoxDownloadCoordinator(
                             VoxTrackState.COMPLETED
                         )
                         job.hasTranslatedAudio = true
-                        job.translationElapsedMs = System.currentTimeMillis() - t0
+                        job.translationElapsedMs = Math.max(1L, System.currentTimeMillis() - t0)
                         VoxSafeLogger.i(
                             VoxLogCategory.DOWNLOAD,
                             VoxLogCode.DOWNLOAD_TRANSLATION_COMPLETED,
@@ -790,7 +874,7 @@ class VoxDownloadCoordinator(
                     if (cause is Exception) throw cause else throw Exception(cause)
                 }
 
-                job.downloadElapsedMs = System.currentTimeMillis() - downloadStartMs
+                job.downloadElapsedMs = Math.max(1L, System.currentTimeMillis() - downloadStartMs)
                 val totalBytes = job.videoProgress.bytesDownloaded + job.originalAudioProgress.bytesDownloaded + job.translatedAudioProgress.bytesDownloaded
                 if (job.downloadElapsedMs > 0) {
                     val avgSpeed = (totalBytes * 8.0) / (job.downloadElapsedMs * 1000.0)
@@ -799,12 +883,21 @@ class VoxDownloadCoordinator(
                         job.peakSpeedMbps = avgSpeed
                     }
                 }
+                job.bottleneckAnalysis = VoxDownloadBottleneckClassifier.classify(
+                    forensics = job.videoForensics ?: job.audioForensics,
+                    packagingElapsedMs = job.packagingElapsedMs,
+                    finalizeElapsedMs = job.finalizeElapsedMs
+                )
                 repository.persistJob(job)
             }
 
             if (isStale(job, expectedGen)) return
 
             // 6. Проверка инварианта: все 3 файла должны существовать и иметь ненулевой размер
+            job.updateState(VoxDownloadState.VERIFYING)
+            job.lastOperation = "VERIFYING"
+            notifyStateChange(job)
+
             val videoFile = storage.getTrackFile(downloadId, VoxDownloadTrack.VIDEO)
             val origAudioFile = storage.getTrackFile(downloadId, VoxDownloadTrack.ORIGINAL_AUDIO)
             val transAudioFile = storage.getTrackFile(downloadId, VoxDownloadTrack.TRANSLATED_AUDIO)
@@ -830,6 +923,15 @@ class VoxDownloadCoordinator(
             executeMuxing(job, expectedGen)
 
         } catch (t: Throwable) {
+            try {
+                val tmpOut = storage.getTmpOutputFile(downloadId)
+                if (tmpOut.exists()) {
+                    tmpOut.delete()
+                }
+            } catch (e: Exception) {
+                VoxLog.w(TAG, "Failed to clean up tmp output file for $downloadId: ${e.message}")
+            }
+
             if (job.generation.get() == expectedGen) {
                 val failedStage = job.state.stageName
                 val (category, safeReason) = VoxDownloadFailureClassifier.classifyWithReason(t)
@@ -894,6 +996,9 @@ class VoxDownloadCoordinator(
             if (wasActive) {
                 processNextQueuedJob()
             }
+            if (!hasActiveDownloads()) {
+                com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxTransientStatusCoordinator.notifyDownloadActive(false)
+            }
         }
     }
 
@@ -905,6 +1010,10 @@ class VoxDownloadCoordinator(
         val origAudioFile = storage.getTrackFile(downloadId, VoxDownloadTrack.ORIGINAL_AUDIO)
         val transAudioFile = storage.getTrackFile(downloadId, VoxDownloadTrack.TRANSLATED_AUDIO)
         val outputFile = storage.getOutputFile(downloadId)
+        val tmpOutputFile = storage.getTmpOutputFile(downloadId)
+        if (tmpOutputFile.exists()) {
+            tmpOutputFile.delete()
+        }
 
         val translated = job.request.translationMode != VoxTranslationMode.NONE
         val requiredBytes = videoFile.length() + origAudioFile.length() +
@@ -919,6 +1028,7 @@ class VoxDownloadCoordinator(
         job.updateState(VoxDownloadState.MUXING)
         job.lastOperation = "PACKAGING"
         job.packagingStarted = true
+        job.hasTranslatedAudio = false
         VoxSafeLogger.i(
             VoxLogCategory.DOWNLOAD,
             VoxLogCode.DOWNLOAD_PACKAGING_STARTED,
@@ -974,7 +1084,7 @@ class VoxDownloadCoordinator(
             val muxer = com.liskovsoft.smartyoutubetv2.common.vox.mux.VoxMatroskaMuxer()
             val result = muxer.mux(
                 sources = sources,
-                outputFile = outputFile,
+                outputFile = tmpOutputFile,
                 videoTitle = job.request.videoTitle,
                 isCancelled = job.isCancelledFlag,
                 progressListener = { muxProgress ->
@@ -991,7 +1101,6 @@ class VoxDownloadCoordinator(
                 onFinalizing = {
                     job.updateState(VoxDownloadState.FINALIZING)
                     job.lastOperation = "FINALIZE"
-                    job.packagingCompleted = true
                     VoxSafeLogger.i(
                         VoxLogCategory.DOWNLOAD,
                         VoxLogCode.DOWNLOAD_PACKAGING_COMPLETED,
@@ -1017,26 +1126,53 @@ class VoxDownloadCoordinator(
                 }
             )
 
-            if (isStale(job, expectedGen)) return
+            if (isStale(job, expectedGen)) {
+                if (tmpOutputFile.exists()) tmpOutputFile.delete()
+                return
+            }
 
-            // Валидация созданного MKV перед присвоением MUXED
-            validateOutputFile(outputFile, translated)
+            // Валидация созданного временного MKV перед перемещением
+            validateOutputFile(tmpOutputFile, translated)
             if (result.videoSamplesCount <= 0 || result.origAudioSamplesCount <= 0 ||
                 (translated && result.transAudioSamplesCount <= 0)) {
+                if (tmpOutputFile.exists()) tmpOutputFile.delete()
                 throw VoxDownloadException(VoxDownloadErrorCode.MEDIA_PARSE_ERROR, "Empty output track")
             }
+
+            // Атомарное переименование временного файла в итоговый файл
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            if (!tmpOutputFile.renameTo(outputFile)) {
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.OUTPUT_MOVE_FAILED,
+                    "Failed to atomically rename muxed temp file to final output: ${tmpOutputFile.absolutePath} -> ${outputFile.absolutePath}"
+                )
+            }
+
+            job.packagingCompleted = true
             job.hasTranslatedAudio = translated
             job.durationMs = result.durationMs
             job.finalFileBytes = result.totalBytesWritten
             job.processingTimeMs = (System.nanoTime() - processingStart) / 1_000_000L
-            job.packagingElapsedMs = job.processingTimeMs
+            job.packagingElapsedMs = Math.max(1L, job.processingTimeMs)
+            job.bottleneckAnalysis = VoxDownloadBottleneckClassifier.classify(
+                forensics = job.videoForensics ?: job.audioForensics,
+                packagingElapsedMs = job.packagingElapsedMs,
+                finalizeElapsedMs = job.finalizeElapsedMs
+            )
             job.lastProgressAt = System.currentTimeMillis()
 
             job.updateMuxProgress(result.totalBytesWritten, result.totalBytesWritten, 100)
             job.updateState(VoxDownloadState.MUXED)
             repository.persistJob(job)
             notifyStateChange(job)
-            VoxLog.d(TAG, "Download job $downloadId successfully multiplexed into MKV: ${result.outputFile.absolutePath} (${result.totalBytesWritten} bytes, duration=${result.durationMs}ms)")
+            VoxLog.d(TAG, "Download job $downloadId successfully multiplexed into MKV: ${outputFile.absolutePath} (${result.totalBytesWritten} bytes, duration=${result.durationMs}ms)")
+
+            // Checkpoint: MKV успешно смуксирован, проверен и зафиксирован в job.json.
+            // Удаляем .part файлы треков ДО этапа публикации в MediaStore,
+            // освобождая дисковое пространство и снижая пиковое потребление с ~3.0x до <= 2.0x.
+            storage.cleanTrackSourcesAfterMux(downloadId)
 
             publishCompletedFile(job, expectedGen, outputFile)
         } catch (e: com.liskovsoft.smartyoutubetv2.common.vox.mux.VoxProcessingStalledException) {
@@ -1056,9 +1192,35 @@ class VoxDownloadCoordinator(
         val downloadId = job.downloadId
         val finalizeStart = System.currentTimeMillis()
         job.lastOperation = "PUBLISH"
-        job.finalizeCompleted = true
+
+        // Предварительная проверка свободного места перед публикацией в MediaStore
+        val requiredPublishBytes = outputFile.length() + 25 * 1024 * 1024L
+        if (!storage.hasEnoughSpace(requiredPublishBytes)) {
+            throw VoxDownloadException(
+                VoxDownloadErrorCode.STORAGE_FULL,
+                "Недостаточно свободного места для сохранения в загрузки (требуется: ${requiredPublishBytes / (1024 * 1024)} МБ, доступно: ${storage.getAvailableBytes() / (1024 * 1024)} МБ)"
+            )
+        }
+
         // Публикация в MediaStore
         if (publisher != null) {
+            // Идемпотентность: если файл уже был опубликован и доступен, пропускаем повторное копирование
+            if (!job.publishedUri.isNullOrBlank() && publisher.isPublishedFileAvailable(job.publishedUri)) {
+                val publishedSize = storage.getPublishedFileSize(job.publishedUri)
+                val effectiveSize = if (publishedSize > 0L) publishedSize else outputFile.length()
+                job.finalizeElapsedMs = Math.max(1L, System.currentTimeMillis() - finalizeStart)
+                emitRouteSummary(job, effectiveSize, moveUsed = false)
+                job.finalizeCompleted = true
+                VoxDownloadCompletionValidator.check(job, effectiveSize)
+                repository.persistJob(job, VoxDownloadState.COMPLETED)
+                job.updateState(VoxDownloadState.COMPLETED)
+                storage.cleanOutputFileAfterPublication(downloadId)
+                repository.pruneOldHistory()
+                notifyStateChange(job)
+                VoxLog.d(TAG, "Download job $downloadId already published: ${job.publishedUri}")
+                return
+            }
+
             if (isStale(job, expectedGen)) return
             job.updateState(VoxDownloadState.PUBLISHING)
             repository.persistJob(job)
@@ -1079,35 +1241,94 @@ class VoxDownloadCoordinator(
 
             if (isStale(job, expectedGen)) return
 
-            job.finalizeElapsedMs = System.currentTimeMillis() - finalizeStart
+            job.finalizeElapsedMs = Math.max(1L, System.currentTimeMillis() - finalizeStart)
             job.publishedUri = pubUri.toString()
             val publishedSize = storage.getPublishedFileSize(job.publishedUri)
             val effectiveSize = if (publishedSize > 0L) publishedSize else outputFile.length()
             if (!publisher.isPublishedFileAvailable(job.publishedUri) || (publishedSize > 0L && publishedSize != job.finalFileBytes)) {
                 throw VoxDownloadException(VoxDownloadErrorCode.FINALIZE_FAILED, "Published file validation failed (publishedSize=$publishedSize, expected=${job.finalFileBytes})")
             }
-            // Сначала фиксируем метаданные; UI не увидит COMPLETED до успешной записи.
+            job.bottleneckAnalysis = VoxDownloadBottleneckClassifier.classify(
+                forensics = job.videoForensics ?: job.audioForensics,
+                packagingElapsedMs = job.packagingElapsedMs,
+                finalizeElapsedMs = job.finalizeElapsedMs
+            )
+            emitRouteSummary(job, effectiveSize, moveUsed = false)
+            // Сначала фиксируем флаг завершения и метаданные; UI не увидит COMPLETED до успешной записи.
+            job.finalizeCompleted = true
             VoxDownloadCompletionValidator.check(job, effectiveSize)
             repository.persistJob(job, VoxDownloadState.COMPLETED)
             job.updateState(VoxDownloadState.COMPLETED)
             VoxSafeLogger.i(VoxLogCategory.DOWNLOAD, VoxLogCode.DOWNLOAD_COMPLETED, "Загрузка и сохранение видео успешно завершены", mapOf("downloadId" to downloadId))
 
-                // Очищаем внутренние временные .part файлы и копию MKV для экономии диска
-                storage.cleanInternalSourcesAfterPublication(downloadId)
-                repository.pruneOldHistory()
+            // Очищаем локальную копию output.mkv после успешной публикации
+            storage.cleanOutputFileAfterPublication(downloadId)
+            repository.pruneOldHistory()
 
-                notifyStateChange(job)
-                VoxLog.d(TAG, "Download job $downloadId published successfully to MediaStore: $pubUri")
-            } else {
-                job.publishedUri = android.net.Uri.fromFile(outputFile).toString()
-                job.publishedFilePath = outputFile.absolutePath
-                VoxDownloadCompletionValidator.check(job, storage.getPublishedFileSize(job.publishedUri))
-                repository.persistJob(job, VoxDownloadState.COMPLETED)
-                job.updateState(VoxDownloadState.COMPLETED)
-                VoxSafeLogger.i(VoxLogCategory.DOWNLOAD, VoxLogCode.DOWNLOAD_COMPLETED, "Загрузка видео успешно завершена", mapOf("downloadId" to downloadId))
-                repository.pruneOldHistory()
-                notifyStateChange(job)
-            }
+            notifyStateChange(job)
+            VoxLog.d(TAG, "Download job $downloadId published successfully to MediaStore: $pubUri")
+        } else {
+            job.finalizeElapsedMs = Math.max(1L, System.currentTimeMillis() - finalizeStart)
+            job.publishedUri = android.net.Uri.fromFile(outputFile).toString()
+            job.publishedFilePath = outputFile.absolutePath
+            val localSize = storage.getPublishedFileSize(job.publishedUri)
+            val effectiveSize = if (localSize > 0L) localSize else outputFile.length()
+            job.bottleneckAnalysis = VoxDownloadBottleneckClassifier.classify(
+                forensics = job.videoForensics ?: job.audioForensics,
+                packagingElapsedMs = job.packagingElapsedMs,
+                finalizeElapsedMs = job.finalizeElapsedMs
+            )
+            emitRouteSummary(job, effectiveSize, moveUsed = true)
+            job.finalizeCompleted = true
+            VoxDownloadCompletionValidator.check(job, effectiveSize)
+            repository.persistJob(job, VoxDownloadState.COMPLETED)
+            job.updateState(VoxDownloadState.COMPLETED)
+            VoxSafeLogger.i(VoxLogCategory.DOWNLOAD, VoxLogCode.DOWNLOAD_COMPLETED, "Загрузка видео успешно завершена", mapOf("downloadId" to downloadId))
+            repository.pruneOldHistory()
+            notifyStateChange(job)
+        }
+    }
+
+    private fun emitRouteSummary(job: VoxDownloadJob, effectiveSize: Long, moveUsed: Boolean) {
+        val f = job.videoForensics ?: job.audioForensics
+        val muxMbps = if (job.packagingElapsedMs > 0 && job.finalFileBytes > 0) {
+            String.format(java.util.Locale.US, "%.2f", (job.finalFileBytes * 8.0) / (job.packagingElapsedMs / 1000.0) / 1_000_000.0)
+        } else "0.00"
+
+        val writeMbps = if (job.finalizeElapsedMs > 0 && effectiveSize > 0) {
+            String.format(java.util.Locale.US, "%.2f", (effectiveSize * 8.0) / (job.finalizeElapsedMs / 1000.0) / 1_000_000.0)
+        } else "0.00"
+
+        val summaryMap = mutableMapOf<String, String>(
+            "videoHost" to (job.videoHost ?: f?.safeHost ?: "unknown"),
+            "audioHost" to (job.audioHost ?: "unknown"),
+            "hostFamily" to (job.hostFamily ?: f?.hostFamily?.label ?: "UNKNOWN"),
+            "safeHost" to (f?.safeHost ?: "unknown"),
+            "engine" to (f?.networkEngine ?: "OKHTTP"),
+            "dnsMs" to (f?.dnsMs?.toString() ?: "0"),
+            "connectMs" to (f?.connectMs?.toString() ?: "0"),
+            "tlsMs" to (f?.tlsMs?.toString() ?: "0"),
+            "ttfbMs" to (f?.ttfbMs?.toString() ?: "0"),
+            "avgMbps" to (if (f != null) String.format(java.util.Locale.US, "%.2f", f.avgMbps) else "0.00"),
+            "peakMbps" to (if (f != null) String.format(java.util.Locale.US, "%.2f", f.peakMbps) else "0.00"),
+            "rangeSupported" to (f?.rangeSupported?.toString() ?: "true"),
+            "parallelConnections" to (f?.parallelConnections?.toString() ?: "1"),
+            "bottleneck" to (job.bottleneckAnalysis?.bottleneck?.name ?: "UNKNOWN"),
+            "confidence" to (job.bottleneckAnalysis?.confidence?.name ?: "LOW"),
+            "muxMbpsEquivalent" to muxMbps,
+            "diskWriteMbps" to writeMbps,
+            "copyBytes" to effectiveSize.toString(),
+            "moveUsed" to moveUsed.toString(),
+            "fullCopyCount" to (if (moveUsed) "0" else "1"),
+            "summary" to (job.bottleneckAnalysis?.developerSummary ?: "")
+        )
+
+        VoxSafeLogger.i(
+            VoxLogCategory.DOWNLOAD,
+            VoxLogCode.DOWNLOAD_ROUTE_SUMMARY,
+            "Анализ сетевого маршрута загрузки",
+            summaryMap
+        )
     }
 
     private fun validateOutputFile(outputFile: File, translated: Boolean) {
@@ -1281,13 +1502,20 @@ class VoxDownloadCoordinator(
     }
 
     fun getDiagnosticsSummary(): Map<String, Any> {
-        val allJobs = repository.getAllJobs()
+        val rawJobs = repository.getAllJobs()
+        val nonSyntheticJobs = rawJobs.filterNot { VoxDownloadStorage.isSyntheticFixtureId(it.downloadId) }
+        val allJobs = if (nonSyntheticJobs.isNotEmpty() || rawJobs.all { VoxDownloadStorage.isSyntheticFixtureId(it.downloadId) }) {
+            nonSyntheticJobs
+        } else {
+            rawJobs
+        }
         val lastJob = allJobs.maxByOrNull { it.request.createdAt }
         val freeMb = try { storage.getAvailableBytes() / (1024 * 1024) } catch (ignored: Exception) { -1L }
         val queueLength = getQueuedCount()
         val activeJobs = if (activeJobId != null) 1 else 0
         val pausedJobs = allJobs.count { it.state == VoxDownloadState.PAUSED }
-        val failedJobs = allJobs.count { it.state == VoxDownloadState.FAILED }
+        val historicalFailedJobs = allJobs.count { it.state == VoxDownloadState.FAILED }
+        val currentFailedJobs = if (lastJob?.state == VoxDownloadState.FAILED) historicalFailedJobs else 0
 
         if (lastJob == null) {
             return mapOf(
@@ -1295,46 +1523,70 @@ class VoxDownloadCoordinator(
                 "queueLength" to queueLength,
                 "activeJobs" to activeJobs,
                 "pausedJobs" to pausedJobs,
-                "failedJobs" to failedJobs,
+                "failedJobs" to 0,
+                "historicalFailedJobs" to 0,
+                "expectedTranslatedAudio" to false,
+                "translatedAudioPresent" to false,
                 "freeStorageMb" to freeMb
             )
         }
         val totalBytes = lastJob.videoProgress.bytesDownloaded + lastJob.originalAudioProgress.bytesDownloaded + lastJob.translatedAudioProgress.bytesDownloaded
-        val avgBytesPerSec = if (lastJob.downloadElapsedMs > 0) (totalBytes * 1000L) / lastJob.downloadElapsedMs else 0L
+        val effectiveElapsedMs = if (lastJob.downloadElapsedMs > 0L) lastJob.downloadElapsedMs else (if (totalBytes > 0L) 1L else 0L)
+        val avgBytesPerSec = if (effectiveElapsedMs > 0L) (totalBytes * 1000L) / effectiveElapsedMs else 0L
+
+        val perfMap = mutableMapOf<String, Any>(
+            "totalBytes" to totalBytes,
+            "totalElapsedMs" to (if (effectiveElapsedMs > 0L) effectiveElapsedMs else 1L),
+            "averageBytesPerSecond" to avgBytesPerSec,
+            "averageMbps" to String.format(java.util.Locale.US, "%.2f", lastJob.averageSpeedMbps),
+            "peakMbps" to String.format(java.util.Locale.US, "%.2f", lastJob.peakSpeedMbps),
+            "stallCount" to lastJob.stallEventsCount,
+            "resumeCount" to lastJob.rangeResumptionsCount,
+            "rangeResumeCount" to lastJob.rangeResumptionsCount,
+            "networkReconnectCount" to lastJob.networkReconnectCount,
+            "retryCount" to lastJob.retryCount,
+            "parallelConnections" to lastJob.parallelStreamsCount
+        )
+        if (lastJob.videoElapsedMs > 0L) perfMap["videoElapsedMs"] = lastJob.videoElapsedMs
+        if (lastJob.audioElapsedMs > 0L) perfMap["audioElapsedMs"] = lastJob.audioElapsedMs
+        if (lastJob.translationElapsedMs > 0L) perfMap["translationElapsedMs"] = lastJob.translationElapsedMs
+        if (lastJob.packagingElapsedMs > 0L) perfMap["packagingElapsedMs"] = lastJob.packagingElapsedMs
+        if (lastJob.finalizeElapsedMs > 0L) perfMap["finalizeElapsedMs"] = lastJob.finalizeElapsedMs
+
+        val routeMap = mutableMapOf<String, Any>(
+            "videoHost" to (lastJob.videoHost ?: "unknown"),
+            "audioHost" to (lastJob.audioHost ?: "unknown"),
+            "hostFamily" to (lastJob.hostFamily ?: "UNKNOWN"),
+            "bottleneck" to (lastJob.bottleneckAnalysis?.bottleneck?.label ?: "UNKNOWN"),
+            "confidence" to (lastJob.bottleneckAnalysis?.confidence?.label ?: "LOW"),
+            "developerSummary" to (lastJob.bottleneckAnalysis?.developerSummary ?: "Анализ сетевого маршрута завершён.")
+        )
+        lastJob.videoForensics?.let { routeMap["videoForensics"] = it.toMap() }
+        lastJob.audioForensics?.let { routeMap["audioForensics"] = it.toMap() }
+
+        val expectedTrans = lastJob.request.translationMode != VoxTranslationMode.NONE
+        val isCompleted = lastJob.state == VoxDownloadState.COMPLETED
+
         return mapOf(
             "queueLength" to queueLength,
             "activeJobs" to activeJobs,
             "pausedJobs" to pausedJobs,
-            "failedJobs" to failedJobs,
-            "lastStage" to (lastJob.lastFailedStage ?: lastJob.state.stageName),
-            "lastErrorCategory" to (lastJob.lastErrorCategory ?: lastJob.errorCode?.name ?: "NONE"),
+            "failedJobs" to currentFailedJobs,
+            "historicalFailedJobs" to historicalFailedJobs,
+            "lastStage" to (if (isCompleted) VoxDownloadState.COMPLETED.stageName else (lastJob.lastFailedStage ?: lastJob.state.stageName)),
+            "lastErrorCategory" to (if (isCompleted) "NONE" else (lastJob.lastErrorCategory ?: lastJob.errorCode?.name ?: "NONE")),
             "lastOperation" to (lastJob.lastOperation ?: "NONE"),
             "retryCount" to lastJob.retryCount,
             "completedVideoBytes" to lastJob.videoProgress.bytesDownloaded,
             "completedAudioBytes" to lastJob.originalAudioProgress.bytesDownloaded,
+            "expectedTranslatedAudio" to expectedTrans,
             "translatedAudioPresent" to lastJob.hasTranslatedAudio,
             "packagingStarted" to lastJob.packagingStarted,
             "packagingCompleted" to lastJob.packagingCompleted,
             "finalizeCompleted" to lastJob.finalizeCompleted,
             "freeStorageMb" to freeMb,
-            "downloadPerformance" to mapOf(
-                "totalBytes" to totalBytes,
-                "totalElapsedMs" to lastJob.downloadElapsedMs,
-                "averageBytesPerSecond" to avgBytesPerSec,
-                "averageMbps" to String.format(java.util.Locale.US, "%.2f", lastJob.averageSpeedMbps),
-                "peakMbps" to String.format(java.util.Locale.US, "%.2f", lastJob.peakSpeedMbps),
-                "videoElapsedMs" to lastJob.videoElapsedMs,
-                "audioElapsedMs" to lastJob.audioElapsedMs,
-                "translationElapsedMs" to lastJob.translationElapsedMs,
-                "packagingElapsedMs" to lastJob.packagingElapsedMs,
-                "finalizeElapsedMs" to lastJob.finalizeElapsedMs,
-                "stallCount" to lastJob.stallEventsCount,
-                "resumeCount" to lastJob.rangeResumptionsCount,
-                "rangeResumeCount" to lastJob.rangeResumptionsCount,
-                "networkReconnectCount" to lastJob.networkReconnectCount,
-                "retryCount" to lastJob.retryCount,
-                "parallelConnections" to lastJob.parallelStreamsCount
-            )
+            "downloadPerformance" to perfMap,
+            "networkRouteAnalysis" to routeMap
         )
     }
 }

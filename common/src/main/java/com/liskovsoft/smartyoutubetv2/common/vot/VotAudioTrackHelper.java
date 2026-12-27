@@ -59,7 +59,7 @@ public final class VotAudioTrackHelper {
         String acont = null;
         String langPart = raw;
         int open = raw.indexOf('(');
-        if (open > 0 && raw.endsWith(")")) {
+        if (open >= 0 && raw.endsWith(")")) {
             langPart = raw.substring(0, open).trim();
             acont = raw.substring(open + 1, raw.length() - 1).trim().toLowerCase(Locale.US);
         }
@@ -105,12 +105,27 @@ public final class VotAudioTrackHelper {
     }
 
     public static boolean isYoutubeAutoDub(@Nullable TrackInfo info) {
-        return info != null && info.acont != null && info.acont.contains("dubbed-auto");
+        if (info == null) return false;
+        if (info.acont != null && (info.acont.contains("dubbed-auto") || info.acont.contains("autodub") || info.acont.contains("auto-dub"))) {
+            return true;
+        }
+        if (info.rawLabel != null) {
+            String lower = info.rawLabel.toLowerCase(Locale.US);
+            return lower.contains("dubbed-auto") || lower.contains("autodub") || lower.contains("auto-dub");
+        }
+        return false;
     }
 
     public static boolean isDubbed(@Nullable TrackInfo info) {
-        return info != null && info.acont != null
-                && (info.acont.contains("dubbed") || info.acont.contains("dubbed-auto"));
+        if (info == null) return false;
+        if (info.acont != null && (info.acont.contains("dubbed") || info.acont.contains("dubbed-auto") || info.acont.contains("autodub") || info.acont.contains(".d.") || info.acont.endsWith(".d"))) {
+            return true;
+        }
+        if (info.rawLabel != null) {
+            String lower = info.rawLabel.toLowerCase(Locale.US);
+            return lower.contains("dubbed") || lower.contains("autodub") || lower.contains(".d.") || lower.endsWith(".d");
+        }
+        return false;
     }
 
     public static boolean isOriginalTrack(@Nullable TrackInfo info) {
@@ -127,7 +142,7 @@ public final class VotAudioTrackHelper {
         if (langCode == null) {
             return false;
         }
-        String normalized = langCode.trim().toLowerCase(Locale.US).replace('_', '-');
+        String normalized = normalizeSeparators(langCode);
         if (normalized.isEmpty()) {
             return false;
         }
@@ -137,11 +152,22 @@ public final class VotAudioTrackHelper {
                 || normalized.equals("russian");
     }
 
+    public static boolean isSameLanguage(@Nullable String langA, @Nullable String langB) {
+        if (langA == null || langB == null) return false;
+        String a = normalizeSeparators(langA);
+        String b = normalizeSeparators(langB);
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.equals(b)) return true;
+        String aPrefix = a.contains("-") ? a.substring(0, a.indexOf('-')) : a;
+        String bPrefix = b.contains("-") ? b.substring(0, b.indexOf('-')) : b;
+        return aPrefix.equals(bPrefix);
+    }
+
     public static boolean isKnownLanguage(@Nullable String langCode) {
         if (langCode == null) {
             return false;
         }
-        String normalized = langCode.trim().toLowerCase(Locale.US).replace('_', '-');
+        String normalized = normalizeSeparators(langCode);
         return !normalized.isEmpty() && !normalized.equals("und") && !normalized.equals("unknown");
     }
 
@@ -154,6 +180,34 @@ public final class VotAudioTrackHelper {
 
     public static boolean isEnglishLang(@Nullable String langCode) {
         return langCode != null && langCode.startsWith("en");
+    }
+
+    public static boolean isArabicLang(@Nullable String langCode) {
+        if (langCode == null) {
+            return false;
+        }
+        String normalized = normalizeSeparators(langCode);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        return normalized.equals("ar")
+                || normalized.startsWith("ar-")
+                || normalized.equals("ara")
+                || normalized.equals("arabic");
+    }
+
+    public static boolean isUkrainianLang(@Nullable String langCode) {
+        if (langCode == null) {
+            return false;
+        }
+        String normalized = normalizeSeparators(langCode);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        return normalized.equals("uk")
+                || normalized.startsWith("uk-")
+                || normalized.equals("ukr")
+                || normalized.equals("ukrainian");
     }
 
     /** Russian source audio that does not need Yandex (original ru track). */
@@ -271,9 +325,6 @@ public final class VotAudioTrackHelper {
         if (isRussianOriginal(current)) {
             return false;
         }
-        if (isYoutubeRussianAutoDub(current)) {
-            return hasNonRussianOriginalCandidate(formats);
-        }
         if (isExplicitNonRussian(current)) {
             return true;
         }
@@ -378,37 +429,71 @@ public final class VotAudioTrackHelper {
             return null;
         }
         FormatItem originalNonRu = null;
+        FormatItem nonDubbedNonRu = null;
+        FormatItem nonAutoDubNonRu = null;
         FormatItem anyNonRu = null;
-        FormatItem anyOriginal = null;
+        FormatItem explicitOriginalUnknownLang = null;
+
         for (FormatItem format : formats) {
             if (format == null) {
                 continue;
             }
             TrackInfo info = from(format);
-            if (isYoutubeAutoDub(info) || isYoutubeRussianAutoDub(info)) {
+            // Yandex translation translates INTO Russian from a foreign source;
+            // findBestOriginalForYandex must NEVER return a Russian track.
+            if (isRussianLang(info.langCode)) {
                 continue;
             }
-            if (isOriginalTrack(info) && info.langCode != null && !isRussianLang(info.langCode)) {
+            // Skip YouTube auto-dubs as original source candidate
+            if (isYoutubeAutoDub(info)) {
+                continue;
+            }
+            if (!isKnownLanguage(info.langCode)) {
+                if (!isDubbed(info) && hasExplicitOriginalRole(info) && explicitOriginalUnknownLang == null) {
+                    explicitOriginalUnknownLang = format;
+                }
+                continue;
+            }
+
+            // Priority 1: Explicit original track (e.g. "en (original)")
+            if (isOriginalTrack(info)) {
                 if (originalNonRu == null || isEnglishLang(info.langCode)) {
                     originalNonRu = format;
                 }
             }
-            if (info.langCode != null && !isRussianLang(info.langCode) && !isDubbed(info)) {
-                if (anyNonRu == null || isEnglishLang(info.langCode)) {
-                    anyNonRu = format;
+
+            // Priority 2: Non-dubbed foreign track (e.g. plain "en")
+            if (!isDubbed(info)) {
+                if (nonDubbedNonRu == null || isEnglishLang(info.langCode)) {
+                    nonDubbedNonRu = format;
                 }
             }
-            if (isOriginalTrack(info) && anyOriginal == null) {
-                anyOriginal = format;
+
+            // Priority 3: Non-auto-dub foreign track (even if tagged "dubbed" due to YouTube locale defaults)
+            if (nonAutoDubNonRu == null || isEnglishLang(info.langCode)) {
+                nonAutoDubNonRu = format;
+            }
+
+            // Priority 4: Any non-Russian candidate
+            if (anyNonRu == null || isEnglishLang(info.langCode)) {
+                anyNonRu = format;
             }
         }
+
         if (originalNonRu != null) {
             return originalNonRu;
         }
-        if (anyNonRu != null) {
-            return anyNonRu;
+        if (nonDubbedNonRu != null) {
+            return nonDubbedNonRu;
         }
-        return anyOriginal;
+        if (nonAutoDubNonRu != null) {
+            return nonAutoDubNonRu;
+        }
+        return anyNonRu != null ? anyNonRu : explicitOriginalUnknownLang;
+    }
+
+    private static boolean hasExplicitOriginalRole(@Nullable TrackInfo info) {
+        return info != null && info.acont != null && info.acont.contains("original");
     }
 
     public static boolean isSameFormat(@Nullable FormatItem a, @Nullable FormatItem b) {
@@ -429,36 +514,30 @@ public final class VotAudioTrackHelper {
         if (trackA != null && trackB != null
                 && trackA.groupIndex != -1 && trackB.groupIndex != -1
                 && trackA.trackIndex != -1 && trackB.trackIndex != -1) {
-            if (trackA.groupIndex != trackB.groupIndex || trackA.trackIndex != trackB.trackIndex) {
-                return false;
-            }
+            return trackA.groupIndex == trackB.groupIndex && trackA.trackIndex == trackB.trackIndex;
         }
 
         // Compare language metadata via TrackInfo
         TrackInfo infoA = from(a);
         TrackInfo infoB = from(b);
-        String langA = infoA.langCode != null ? infoA.langCode : (a.getLanguage() != null ? a.getLanguage().trim().toLowerCase(Locale.US) : null);
-        String langB = infoB.langCode != null ? infoB.langCode : (b.getLanguage() != null ? b.getLanguage().trim().toLowerCase(Locale.US) : null);
-
-        if (langA != null && langB != null && !langA.equalsIgnoreCase(langB)) {
-            return false;
-        }
-
-        if (infoA.rawLabel != null && infoB.rawLabel != null && !infoA.rawLabel.equalsIgnoreCase(infoB.rawLabel)) {
-            if (infoA.acont != null || infoB.acont != null) {
-                if (!Helpers.equals(infoA.acont, infoB.acont)) {
-                    return false;
-                }
-            }
-            if (langA != null || langB != null) {
-                if (!Helpers.equals(langA, langB)) {
-                    return false;
-                }
-            }
-        }
 
         if (isRussianLang(infoA.langCode) != isRussianLang(infoB.langCode)) {
             return false;
+        }
+
+        String langA = infoA.langCode != null ? infoA.langCode : (a.getLanguage() != null ? a.getLanguage().trim().toLowerCase(Locale.US) : null);
+        String langB = infoB.langCode != null ? infoB.langCode : (b.getLanguage() != null ? b.getLanguage().trim().toLowerCase(Locale.US) : null);
+
+        if (langA != null && langB != null) {
+            if (!isSameLanguage(langA, langB)) {
+                return false;
+            }
+        }
+
+        if (infoA.acont != null && infoB.acont != null) {
+            if (!Helpers.equals(infoA.acont, infoB.acont)) {
+                return false;
+            }
         }
 
         String formatIdA = a.getFormatId();
@@ -469,10 +548,6 @@ public final class VotAudioTrackHelper {
             }
         } else if (a.getId() != 0 && b.getId() != 0 && a.getId() != b.getId()) {
             return false;
-        }
-
-        if (a instanceof ExoFormatItem && b instanceof ExoFormatItem) {
-            return a.equals(b);
         }
 
         return true;
@@ -496,24 +571,38 @@ public final class VotAudioTrackHelper {
             return false;
         }
 
-        // If the current track is explicitly marked as the original track and not dubbed, it's native Russian!
-        if ("original".equals(current.acont) || "descriptive".equals(current.acont)) {
-            return false;
+        // If the track is explicitly auto-dubbed or dubbed, it's definitely a dub!
+        if (isDubbed(current) || isYoutubeAutoDub(current)) {
+            return true;
         }
 
         // Check if there is a verified non-Russian original track available
         FormatItem originalNonRu = findBestOriginalForYandex(formats);
         if (originalNonRu != null) {
             TrackInfo origInfo = from(originalNonRu);
-            if (origInfo.langCode != null && !isRussianLang(origInfo.langCode) && isOriginalTrack(origInfo)) {
-                return true;
-            }
-            if (isDubbed(current) && origInfo.langCode != null && !isRussianLang(origInfo.langCode)) {
-                return true;
+            if (isKnownLanguage(origInfo.langCode) && !isRussianLang(origInfo.langCode)) {
+                // If another track is marked original (never treat a dubbed track as a foreign original),
+                // then the Russian track is a localized dub even if YouTube tagged it as default/original.
+                // When the current Russian track is itself explicitly marked "original", require an explicit
+                // "original" foreign track so an untagged English track does not misclassify native Russian.
+                boolean foreignIsExplicitOriginal = "original".equals(origInfo.acont);
+                boolean currentIsExplicitOriginal = "original".equals(current.acont);
+                if (currentIsExplicitOriginal ? foreignIsExplicitOriginal : isOriginalTrack(origInfo)) {
+                    return true;
+                }
             }
         }
 
+        // If the current track is explicitly marked as the original track and no foreign original was found, it's native Russian!
+        if ("original".equals(current.acont) || "descriptive".equals(current.acont)) {
+            return false;
+        }
+
         return false;
+    }
+
+    private static String normalizeSeparators(String langCode) {
+        return langCode.trim().toLowerCase(Locale.US).replaceAll("[\u2010-\u2015\u2212_]", "-");
     }
 
     @Nullable
@@ -521,11 +610,11 @@ public final class VotAudioTrackHelper {
         if (langPart == null || langPart.isEmpty()) {
             return null;
         }
-        String trimmed = langPart.trim();
+        String trimmed = normalizeSeparators(langPart);
         int dash = trimmed.indexOf('-');
         String code = dash > 0 ? trimmed.substring(0, dash) : trimmed;
         if (code.length() >= 2) {
-            return code.toLowerCase(Locale.US);
+            return code;
         }
         return null;
     }

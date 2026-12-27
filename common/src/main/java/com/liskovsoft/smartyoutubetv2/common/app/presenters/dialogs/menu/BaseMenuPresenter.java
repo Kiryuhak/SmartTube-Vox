@@ -129,8 +129,13 @@ public abstract class BaseMenuPresenter extends BasePresenter<Void> {
         }
 
         Video section = Video.from(video);
+        section.channelGroupId = null; // isolate from custom user group context
+        if (section.channelId == null) {
+            section.channelId = video.getChannelIdOrName();
+        }
         section.videoId = section.playlistId = section.playlistParams = null; // reset to proper comparison
-        section.title = video.createChannelTitle();
+        String channelName = video.getAuthor() != null && !video.getAuthor().isEmpty() ? video.getAuthor() : video.getChannelIdOrName();
+        section.title = channelName != null ? channelName : video.createChannelTitle();
 
         return section;
     }
@@ -472,13 +477,13 @@ public abstract class BaseMenuPresenter extends BasePresenter<Void> {
         }
 
         GeneralData generalData = GeneralData.instance(getContext());
-        boolean enabled = generalData.isHistoryEnabled();
+        boolean enabled = generalData.getHistoryState() == GeneralData.HISTORY_ENABLED;
 
         getDialogPresenter().appendSingleButton(
                 UiOptionItem.from(getContext().getString(enabled ? R.string.pause_history : R.string.resume_history),
                         optionItem -> {
                             mServiceManager.enableHistory(!enabled);
-                            generalData.setHistoryEnabled(!enabled);
+                            generalData.setHistoryState(enabled ? GeneralData.HISTORY_AUTO : GeneralData.HISTORY_ENABLED);
                             getDialogPresenter().closeDialog();
                         }));
     }

@@ -62,6 +62,9 @@ public final class YouTubePlayerCacheManager {
      */
     public static void invalidatePlayerCache(Context context) {
         Log.i(TAG, "Purging YouTube player and challenge-solver caches...");
+        try {
+            com.liskovsoft.youtubeapi.service.YouTubeServiceManager.instance().invalidateCache();
+        } catch (Throwable ignored) {}
 
         // 1. Reset MediaServiceData cached player references
         try {
@@ -70,7 +73,6 @@ public final class YouTubePlayerCacheManager {
                 data.setAppInfo(null);
                 data.setFailedAppInfo(null);
                 data.setPlayerExtractorCache(null);
-                data.setPlayerExtractorData(null, null, null);
                 data.persistNow();
             }
         } catch (Throwable t) {

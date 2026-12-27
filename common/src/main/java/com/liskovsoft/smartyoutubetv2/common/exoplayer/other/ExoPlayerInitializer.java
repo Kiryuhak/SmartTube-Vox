@@ -32,6 +32,7 @@ public class ExoPlayerInitializer {
     private final PlayerData mPlayerData;
     private final PlayerTweaksData mPlayerTweaksData;
     private VolumeBooster mVolumeBooster;
+    private boolean mVolumeBoosterSuppressed;
     private float mVolumeBoost;
     private SimpleExoPlayer mPlayer;
     private static AudioAttributes sAudioAttributes;
@@ -115,12 +116,13 @@ public class ExoPlayerInitializer {
             case PlayerData.BUFFER_HIGHEST:
                 minBufferMs = 50_000;
                 maxBufferMs = 100_000;
-                baseBuilder.setTargetBufferBytes(mMaxBufferBytes);
+                baseBuilder.setTargetBufferBytes(Math.min(mMaxBufferBytes, 96 * 1024 * 1024));
                 baseBuilder.setBackBuffer(minBufferMs, true);
                 break;
             case PlayerData.BUFFER_HIGH:
                 minBufferMs = 50_000;
                 maxBufferMs = 50_000;
+                baseBuilder.setTargetBufferBytes(voxCfg.getTargetBufferBytes());
                 baseBuilder.setBackBuffer(minBufferMs, true);
                 break;
             case PlayerData.BUFFER_MEDIUM:
@@ -146,7 +148,7 @@ public class ExoPlayerInitializer {
         // also, other 2.0 tracks in 5.1 group is already too loud. so cancel them too.
         float volume = mPlayerTweaksData.isPlayerAutoVolumeEnabled() ? mPlayerData.getPlayerVolume() * 2.0f : mPlayerData.getPlayerVolume();
         if (volume > 1f && Build.VERSION.SDK_INT >= 19) {
-            mVolumeBooster = new VolumeBooster(true, volume, player);
+            mVolumeBooster = new VolumeBooster(!mVolumeBoosterSuppressed, volume, player);
             player.addAudioListener(mVolumeBooster);
         }
         mVolumeBoost = Math.max(volume, 1f);
@@ -181,6 +183,13 @@ public class ExoPlayerInitializer {
 
     public float getVolumeBoost() {
         return mVolumeBoost;
+    }
+
+    public void setVolumeBoosterSuppressed(boolean suppressed) {
+        mVolumeBoosterSuppressed = suppressed;
+        if (mVolumeBooster != null) {
+            mVolumeBooster.setEnabled(!suppressed);
+        }
     }
 
     public void release() {

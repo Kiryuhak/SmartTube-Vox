@@ -18,11 +18,13 @@ import com.liskovsoft.sharedutils.helpers.AppInfoHelpers;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaDownloadDialog;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaErrorCode;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaException;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaUpdateManager;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxReleaseAsset;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxReleaseInfo;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannel;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannelManager;
 
 import java.io.File;
@@ -36,6 +38,7 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
     private final AppDialogPresenter mSettingsPresenter;
     private final String[] mUpdateManifestUrls;
     private boolean mIsForceCheck;
+    private long mCurrentAttemptId;
 
     public AppUpdatePresenter(Context context) {
         super(context);
@@ -61,34 +64,61 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
     public void start(boolean forceCheck) {
         mIsForceCheck = forceCheck;
 
-        if (forceCheck) {
+        if (VoxOtaUpdateManager.instance(getContext()).isCheckingForUpdates()) {
+            if (forceCheck) {
+                MessageHelpers.showMessage(getContext(), "Проверяем обновления…");
+            }
+            return;
+        }
+
+        final long attemptId = com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.nextAttemptId();
+        final boolean manualCheck = forceCheck;
+        mCurrentAttemptId = attemptId;
+
+        if (manualCheck) {
             LoadingManager.showLoading(getContext(), true);
         }
 
         String currentVersion = AppInfoHelpers.getAppVersionName(getContext());
-        boolean isBeta = (getContext() != null && getContext().getPackageName() != null && getContext().getPackageName().contains("beta"))
-                || (getContext() != null && VoxUpdateChannelManager.instance(getContext()).isBetaChannel());
+        VoxUpdateChannelManager channelManager = VoxUpdateChannelManager.instance(getContext());
+        VoxUpdateChannel channel = channelManager.getUpdateChannel();
+
+        List<String> resolvedUrls = channelManager.resolveManifestUrls();
+        String[] manifestUrls = (resolvedUrls != null && !resolvedUrls.isEmpty())
+                ? resolvedUrls.toArray(new String[0])
+                : mUpdateManifestUrls;
 
         VoxOtaUpdateManager.instance(getContext()).checkForUpdates(
                 currentVersion,
-                mUpdateManifestUrls,
-                isBeta,
+                manifestUrls,
+                channel,
+                manualCheck,
                 new VoxOtaUpdateManager.Callback() {
                     @Override
                     public void onUpdateAvailable(VoxReleaseInfo release, VoxReleaseAsset asset) {
-                        if (mIsForceCheck) {
+                        if (attemptId != mCurrentAttemptId) {
+                            return;
+                        }
+                        if (manualCheck) {
                             LoadingManager.showLoading(getContext(), false);
-                            showVoxUpdateDialog(release, asset);
+                            showVoxUpdateDialog(release, asset, attemptId, true);
                         } else if (GeneralData.instance(getContext()).isOldUpdateNotificationsEnabled()) {
-                            showVoxUpdateDialog(release, asset);
+                            showVoxUpdateDialog(release, asset, attemptId, false);
                         } else {
-                            pinUpdateSection(release.getVersionName(), release.getChangelog(), asset.getDownloadUrl());
+                            pinVoxUpdateSection(release, asset);
                         }
                     }
 
                     @Override
                     public void onNoUpdateAvailable(String currentVersion) {
-                        if (mIsForceCheck) {
+                        if (attemptId != mCurrentAttemptId) {
+                            return;
+                        }
+                        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.cancelPendingOffers(attemptId);
+                        if (getContext() != null) {
+                            BrowsePresenter.instance(getContext()).unpinItem(getContext().getString(R.string.update_found));
+                        }
+                        if (manualCheck) {
                             LoadingManager.showLoading(getContext(), false);
                             MessageHelpers.showMessage(getContext(), R.string.update_not_found);
                         }
@@ -101,15 +131,33 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
 
                     @Override
                     public void onDownloadCompleted(File apkFile) {
+                        if (getContext() != null) {
+                            BrowsePresenter.instance(getContext()).unpinItem(getContext().getString(R.string.update_found));
+                        }
                         LoadingManager.showLoading(getContext(), false);
                         VoxOtaUpdateManager.instance(getContext()).installUpdate(apkFile);
                     }
 
                     @Override
                     public void onError(VoxOtaException error) {
-                        if (mIsForceCheck) {
+                        if (attemptId != mCurrentAttemptId) {
+                            return;
+                        }
+                        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.cancelPendingOffers(attemptId);
+                        if (getContext() != null && (error.getCode() == VoxOtaErrorCode.NO_UPDATE ||
+                                error.getCode() == VoxOtaErrorCode.VERSION_NOT_NEWER ||
+                                error.getCode() == VoxOtaErrorCode.RELEASE_NOT_FOUND)) {
+                            BrowsePresenter.instance(getContext()).unpinItem(getContext().getString(R.string.update_found));
+                        }
+                        if (manualCheck) {
                             LoadingManager.showLoading(getContext(), false);
-                            MessageHelpers.showMessage(getContext(), error.getUserMessageRu());
+                            if (error.getCode() == VoxOtaErrorCode.NO_UPDATE ||
+                                    error.getCode() == VoxOtaErrorCode.VERSION_NOT_NEWER ||
+                                    error.getCode() == VoxOtaErrorCode.RELEASE_NOT_FOUND) {
+                                MessageHelpers.showMessage(getContext(), R.string.update_not_found);
+                            } else {
+                                MessageHelpers.showMessage(getContext(), error.getUserMessageRu());
+                            }
                         }
                         onFinish();
                     }
@@ -133,7 +181,6 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
     public void onUpdateError(Exception error) {
         if (mIsForceCheck) {
             LoadingManager.showLoading(getContext(), false);
-
             if (AppUpdateCheckerListener.LATEST_VERSION.equals(error.getMessage())) {
                 MessageHelpers.showMessage(getContext(), R.string.update_not_found);
             } else {
@@ -145,48 +192,45 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
         onFinish();
     }
 
-    private void showVoxUpdateDialog(VoxReleaseInfo release, VoxReleaseAsset asset) {
-        if (getContext() == null || getViewManager().isPlayerInForeground() || !Utils.isAppInForegroundFixed()) {
+    private void showVoxUpdateDialog(VoxReleaseInfo release, VoxReleaseAsset asset, long attemptId, boolean manualCheck) {
+        if (getContext() == null) {
             return;
         }
 
-        mSettingsPresenter.appendSingleButton(
-                UiOptionItem.from(getContext().getString(R.string.install_update), optionItem -> {
-                    GeneralData.instance(getContext()).setChangelog(release.getChangelog());
-                    final com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaProgressEstimator estimator =
-                            new com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaProgressEstimator(0.3f, 1000L);
-                    VoxOtaUpdateManager.instance(getContext()).downloadAndVerify(
-                            asset,
-                            release,
-                            new VoxOtaUpdateManager.Callback() {
-                                @Override
-                                public void onUpdateAvailable(VoxReleaseInfo r, VoxReleaseAsset a) {}
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.showUpdateAvailable(
+                getContext(), release, asset, attemptId, manualCheck);
+    }
 
-                                @Override
-                                public void onNoUpdateAvailable(String v) {}
+    private void pinVoxUpdateSection(VoxReleaseInfo release, VoxReleaseAsset asset) {
+        if (getContext() == null) {
+            return;
+        }
 
-                                @Override
-                                public void onDownloadProgress(long bytesRead, long totalBytes, int percent) {
-                                    com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaProgress p =
-                                            estimator.update(bytesRead, totalBytes > 0 ? totalBytes : null, System.currentTimeMillis());
-                                }
+        BrowsePresenter.instance(getContext()).pinItem(getContext().getString(R.string.update_found), R.drawable.action_info, new ErrorFragmentData() {
+            @Override
+            public void onAction() {
+                onAction(getContext());
+            }
 
-                                @Override
-                                public void onDownloadCompleted(File apkFile) {
-                                    LoadingManager.showLoading(getContext(), false);
-                                    VoxOtaUpdateManager.instance(getContext()).installUpdate(apkFile);
-                                }
+            @Override
+            public void onAction(Context context) {
+                Context target = context != null ? context : getContext();
+                GeneralData.instance(target).setChangelog(release.getChangelog());
+                com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.showUpdateAvailable(target, release, asset);
+            }
 
-                                @Override
-                                public void onError(VoxOtaException error) {
-                                    LoadingManager.showLoading(getContext(), false);
-                                    MessageHelpers.showMessage(getContext(), error.getUserMessageRu());
-                                }
-                            }
-                    );
-                }, false));
-        mSettingsPresenter.appendStringsCategory(getContext().getString(R.string.update_changelog), createChangelogOptions(release.getChangelog()));
-        mSettingsPresenter.showDialog(String.format("%s %s", getContext().getString(R.string.app_name), release.getVersionName()), AppUpdatePresenter::unhold);
+            @Override
+            public String getMessage() {
+                return String.format("%s %s", getContext().getString(R.string.app_name), release.getVersionName()) + " " +
+                        getContext().getString(R.string.update_changelog) + ":\n" +
+                        createChangelog(release.getChangelog());
+            }
+
+            @Override
+            public String getActionText() {
+                return getContext().getString(R.string.install_update);
+            }
+        });
     }
 
     private void showUpdateDialog(String versionName, List<String> changelog, String apkPath) {
@@ -213,7 +257,13 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
         BrowsePresenter.instance(getContext()).pinItem(getContext().getString(R.string.update_found), R.drawable.action_info, new ErrorFragmentData() {
             @Override
             public void onAction() {
-                GeneralData.instance(getContext()).setChangelog(changelog);
+                onAction(getContext());
+            }
+
+            @Override
+            public void onAction(Context context) {
+                Context target = context != null ? context : getContext();
+                GeneralData.instance(target).setChangelog(changelog);
                 mUpdateChecker.installUpdate();
             }
 

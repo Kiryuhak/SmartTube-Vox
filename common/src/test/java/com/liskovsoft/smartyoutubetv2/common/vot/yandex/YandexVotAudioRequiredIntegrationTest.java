@@ -387,7 +387,8 @@ public class YandexVotAudioRequiredIntegrationTest {
         fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
                 YandexVotApiClient.STATUS_FINISHED,
                 "https://example.com/yandex_translated_audio.mp3",
-                0, "trans_ready_flow", null
+                0, "trans_ready_flow", null,
+                null, false, null, Boolean.TRUE
         ));
 
         testExecutor.runAllScheduled();
@@ -662,7 +663,7 @@ public class YandexVotAudioRequiredIntegrationTest {
         testExecutor.runAllScheduled();
 
         assertEquals(2, fakeApi.getCallCount());
-        assertFalse(fakeApi.isLastFirstRequest());
+        assertTrue(fakeApi.isLastFirstRequest()); // Yandex /video-translation/translate requires firstRequest=true on every poll
         assertEquals(YandexVotState.Status.READY, orchestrator.getCurrentState().getStatus());
     }
 
@@ -727,7 +728,8 @@ public class YandexVotAudioRequiredIntegrationTest {
 
         fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
                 YandexVotApiClient.STATUS_FINISHED,
-                "https://example.com/final_meta_audio.mp3", 0, "trans_meta_check", null
+                "https://example.com/final_meta_audio.mp3", 0, "trans_meta_check", null,
+                null, false, null, Boolean.TRUE
         ));
 
         testExecutor.runAllScheduled();

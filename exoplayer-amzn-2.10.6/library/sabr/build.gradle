@@ -39,7 +39,10 @@ android {
         // }
     }
 
-    testOptions.unitTests.includeAndroidResources = true
+    testOptions {
+        unitTests.returnDefaultValues = true
+        unitTests.includeAndroidResources = true
+    }
 
     // gradle 4.6 migration: disable dimensions mechanism
     // more: https://proandroiddev.com/advanced-android-flavors-part-4-a-new-version-fc2ad80c01bb
@@ -64,6 +67,7 @@ dependencies {
     implementation 'androidx.annotation:annotation:1.1.0'
     implementation 'com.google.protobuf:protobuf-javalite:' + protobufVersion
     testImplementation project(modulePrefix + 'testutils-robolectric')
+    testImplementation 'org.robolectric:robolectric:4.8.2'
     testImplementation project(modulePrefix + 'library-sabr')
 }
 

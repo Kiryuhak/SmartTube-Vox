@@ -1,9 +1,10 @@
 package com.google.android.exoplayer2.source.sabr.parser;
 
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 
 import com.google.android.exoplayer2.extractor.ExtractorInput;
-import com.google.android.exoplayer2.source.sabr.parser.exceptions.MediaSegmentMismatchError;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrSegmentMismatchError;
 import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrStreamError;
 import com.google.android.exoplayer2.source.sabr.parser.models.FormatSelector;
 import com.google.android.exoplayer2.source.sabr.parser.parts.FormatInitializedSabrPart;
@@ -55,7 +56,7 @@ public class SabrStream {
             UMPPartId.SABR_REDIRECT,
             UMPPartId.FORMAT_INITIALIZATION_METADATA,
             UMPPartId.NEXT_REQUEST_POLICY,
-            //UMPPartId.LIVE_METADATA,
+            UMPPartId.LIVE_METADATA,
             //UMPPartId.SABR_SEEK,
             UMPPartId.SABR_ERROR,
             UMPPartId.SABR_CONTEXT_UPDATE,
@@ -82,6 +83,12 @@ public class SabrStream {
     private int sqMismatchBacktrackCount;
     private boolean receivedNewSegments;
     private String url;
+    private volatile boolean isInitRequest;
+    private int nextRequestPolicyCount;
+    private int responseStartPolicyCount;
+    @Nullable private StringBuilder initResponseParts;
+    private int initResponseMediaParts;
+    private long initResponseMediaBytes;
     private List<? extends  SabrPart> multiResult = null;
 
     private static class NoSegmentsTracker {
@@ -191,6 +198,30 @@ public class SabrStream {
                 - processor.getLiveSegmentTargetDurationToleranceMs();
     }
 
+    public boolean isLive() {
+        return processor.isLive();
+    }
+
+    public long getLiveSegmentDurationMs() {
+        return processor.getLiveSegmentTargetDurationSec() * 1_000L;
+    }
+
+    public long getLiveStartPositionMs() {
+        return processor.getLiveStartPositionMs();
+    }
+
+    public long getLiveEdgeMs() {
+        return processor.getLiveEdgeMs();
+    }
+
+    public long getMinSeekableTimeMs() {
+        return processor.getMinSeekableTimeMs();
+    }
+
+    public boolean hasSegmentStartTime(int iTag) {
+        return processor.hasSegmentStartTime(iTag);
+    }
+
     public long getSegmentDurationMs(int iTag) {
         return processor.getSegmentDurationMs(iTag);
     }
@@ -199,8 +230,79 @@ public class SabrStream {
         return processor.getBackoffTimeMs();
     }
 
+    public SabrStreamError getUnthrownError() {
+        return processor.getUnthrownError();
+    }
+
     public MediaHeader getInitializedFormat(int iTag) {
         return processor.getInitializedFormats().get(iTag);
+    }
+
+    public void setInitRequest(boolean initRequest) {
+        this.isInitRequest = initRequest;
+    }
+
+    public boolean isInitRequest() {
+        return isInitRequest;
+    }
+
+    public void onResponseStart() {
+        processor.onResponseStart();
+        responseStartPolicyCount = nextRequestPolicyCount;
+        initResponseParts = isInitRequest ? new StringBuilder() : null;
+        initResponseMediaParts = 0;
+        initResponseMediaBytes = 0;
+    }
+
+    public boolean hasResponsePolicy() {
+        return nextRequestPolicyCount != responseStartPolicyCount;
+    }
+
+    @Nullable
+    public String getInitResponseParts() {
+        StringBuilder parts = initResponseParts;
+        if (parts == null) {
+            return null;
+        }
+        flushInitResponseMedia(parts);
+        String text = parts.toString().trim();
+        return parts.length() >= 600 ? text + " ..." : text;
+    }
+
+    @Nullable
+    public MediaHeader getResponseFirstHeader(int iTag) {
+        return processor.getResponseFirstHeader(iTag);
+    }
+
+    public long getEndSegmentNumber(int iTag) {
+        return processor.getEndSegmentNumber(iTag);
+    }
+
+    private void appendInitResponsePart(int partId, int size) {
+        StringBuilder parts = initResponseParts;
+        if (parts == null) {
+            return;
+        }
+        if (partId == UMPPartId.MEDIA) {
+            initResponseMediaParts++;
+            initResponseMediaBytes += size;
+            return;
+        }
+        flushInitResponseMedia(parts);
+        if (parts.length() < 600) {
+            parts.append(' ').append(partId).append(':').append(size);
+        }
+    }
+
+    private void flushInitResponseMedia(StringBuilder parts) {
+        if (initResponseMediaParts == 0) {
+            return;
+        }
+        if (parts.length() < 600) {
+            parts.append(' ').append(UMPPartId.MEDIA).append('x').append(initResponseMediaParts).append(':').append(initResponseMediaBytes);
+        }
+        initResponseMediaParts = 0;
+        initResponseMediaBytes = 0;
     }
 
     public StreamerContext createStreamerContext() {
@@ -208,6 +310,7 @@ public class SabrStream {
     }
 
     private SabrPart parsePart(UMPPart part) {
+        appendInitResponsePart(part.partId, part.size);
         switch (part.partId) {
             case UMPPartId.MEDIA_HEADER:
                 return processMediaHeader(part);
@@ -271,7 +374,7 @@ public class SabrStream {
             ProcessMediaHeaderResult result = processor.processMediaHeader(mediaHeader);
 
             return result.sabrPart;
-        } catch (MediaSegmentMismatchError e) {
+        } catch (SabrSegmentMismatchError e) {
             // For livestreams, the server may not know the exact segment for a given player time.
             // For segments near stream head, it estimates using segment duration, which can cause off-by-one segment mismatches.
             // If a segment is much longer or shorter than expected, the server may return a segment ahead or behind.
@@ -350,7 +453,7 @@ public class SabrStream {
             throw new IllegalStateException(e);
         }
 
-        Log.d(TAG, "Process SabrRedirect");
+        Log.d(TAG, "Process SabrRedirect: %s", sabrRedirect);
 
         if (!sabrRedirect.hasRedirectUrl()) {
             Log.d(TAG, "Server requested to redirect to an invalid URL");
@@ -385,6 +488,11 @@ public class SabrStream {
         }
 
         Log.d(TAG, "Process NextRequestPolicy: %s", nextRequestPolicy);
+        processNextRequestPolicy(nextRequestPolicy);
+    }
+
+    public void processNextRequestPolicy(@NonNull NextRequestPolicy nextRequestPolicy) {
+        nextRequestPolicyCount++;
         processor.processNextRequestPolicy(nextRequestPolicy);
     }
 
@@ -450,6 +558,10 @@ public class SabrStream {
         }
 
         Log.d(TAG, "Process ReloadPlayerResponse: %s", reloadPlayerResponse);
+        return processReloadPlayerResponse(reloadPlayerResponse);
+    }
+
+    public RefreshPlayerResponseSabrPart processReloadPlayerResponse(@NonNull ReloadPlayerResponse reloadPlayerResponse) {
         return new RefreshPlayerResponseSabrPart(
                 RefreshPlayerResponseSabrPart.Reason.SABR_RELOAD_PLAYER_RESPONSE,
                 reloadPlayerResponse.hasReloadPlaybackParams() && reloadPlayerResponse.getReloadPlaybackParams().hasToken()
@@ -534,7 +646,7 @@ public class SabrStream {
     }
 
     private void setUrl(String url) {
-        Log.d(TAG, "SABR media endpoint updated");
+        Log.d(TAG, "New URL: %s", url);
         UrlQueryString newQueryString = UrlQueryStringFactory.parse(url);
         UrlQueryString oldQueryString = UrlQueryStringFactory.parse(this.url);
         String bn = newQueryString.get("id");

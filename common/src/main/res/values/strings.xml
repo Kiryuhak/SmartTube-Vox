@@ -47,6 +47,7 @@
     <string name="dialog_add_to_playlist">Add/Remove from playlist</string>
     <string name="msg_signed_users_only">Signed users only</string>
     <string name="msg_cant_load_content">Can\'t load content.\n1) Turn on watch history.\n2) Check date and time on the device.\n3) Check network connection.\n4) Check your proxy settings.\n5) Try to sign in to your account.\n6) Maybe there is nothing in here.</string>
+    <string name="msg_dns_error">Unable to resolve YouTube address (DNS error). Please check your internet connection or network settings.</string>
     <string name="title_video_presets">Video presets</string>
     <string name="settings_accounts">Accounts</string>
     <string name="settings_left_panel">Edit categories</string>
@@ -60,6 +61,7 @@
     <string name="dialog_account_none">None</string>
     <string name="dialog_remove_account">Sign out</string>
     <string name="dialog_add_account">Sign in</string>
+    <string name="default_option">Default</string>
     <string name="default_lang">Default</string>
     <string name="original_lang">Original</string>
     <string name="dialog_select_language">Language</string>
@@ -89,6 +91,9 @@
     <string name="option_never">Never</string>
     <string name="side_panel_sections">Set-up sections</string>
     <string name="boot_to_section">Boot to section</string>
+    <string name="startup_focus_target">Focus on startup</string>
+    <string name="startup_focus_video_cards">Video cards</string>
+    <string name="startup_focus_sidebar_menu">Sidebar menu</string>
     <string name="large_ui">Large UI</string>
     <string name="video_grid_scale">Video grid scale</string>
     <string name="scale_ui">UI scale</string>
@@ -166,6 +171,14 @@
     <string name="share_link">Share link</string>
     <string name="share_qr_link">Share link (QR code)</string>
     <string name="subscribe_to_channel">Subscribe to the channel</string>
+    <string name="vox_sub_state_subscribed">Subscribed</string>
+    <string name="vox_sub_state_not_subscribed">Not subscribed</string>
+    <string name="vox_sub_state_loading">Checking subscription…</string>
+    <string name="vox_sub_state_unknown">Status unknown</string>
+    <string name="vox_sub_state_retry">Retry check</string>
+    <string name="vox_sub_state_signed_out">Sign in to subscribe</string>
+    <string name="vox_sub_state_mutating_sub">Subscribing…</string>
+    <string name="vox_sub_state_mutating_unsub">Unsubscribing…</string>
     <string name="wait_data_loading">Please wait while data is loading…</string>
     <string name="auto_frame_rate_pause">Auto Frame Rate (pause when switching)</string>
     <string name="auto_frame_rate_applying">Applying auto frame rate %sx%s\@%s</string>
@@ -335,7 +348,9 @@
     <string name="action_download_with_translation">Download with translation</string>
     <string name="vox_download_action">Download with translation</string>
     <string name="vox_download_retry">Retry</string>
-    <string name="vox_download_title">Download with translation</string>
+    <string name="vox_download_title">Download video</string>
+    <string name="vox_adaptive_audio_title">Adaptive audio</string>
+    <string name="vox_adaptive_audio_desc">Automatically ducks original audio during translated speech</string>
     <string name="vox_download_quality_category">Video quality</string>
     <string name="vox_download_translation_category">Translation mode</string>
     <string name="vox_download_translation_standard">Standard translation</string>
@@ -370,6 +385,7 @@
     <string name="vox_download_error_auth">Sign-in with Yandex required</string>
     <string name="vox_download_error_storage">Insufficient disk space</string>
     <string name="vox_download_error_stream">Failed to resolve video stream</string>
+    <string name="vox_download_error_quality">Requested quality is unavailable for this video</string>
     <string name="vox_download_error_trans">Translation unavailable for this video</string>
     <string name="vox_download_error_codec">Unsupported format</string>
     <string name="vox_download_error_parse">Failed to prepare video file</string>
@@ -428,19 +444,23 @@
     <string name="vot_token_saved">OAuth token saved</string>
     <string name="vot_token_cleared">OAuth token removed</string>
     <string name="vot_clipboard_empty">Clipboard is empty</string>
-    <string name="vot_lively_voice">Lively voice (requires OAuth)</string>
-    <string name="vot_lively_voice_desc">Higher quality voice. Requires Yandex OAuth token.</string>
+    <string name="vot_lively_voice">Yandex Lively Voice (OAuth)</string>
+    <string name="vot_lively_voice_desc">Enhanced neural voice with natural inflections for Yandex voice-over. Requires Yandex ID.</string>
     <string name="vot_token_status_empty">Token: not set</string>
     <string name="vot_token_status_set">Token: %s</string>
     <string name="vot_error_auth_required">Yandex authorization required. Set OAuth token in Player settings.</string>
     <string name="vot_original_volume">Original audio during translation</string>
-    <string name="vot_original_volume_desc">YouTube track level while Russian voice-over plays (0% = mute original).</string>
+    <string name="vot_original_volume_desc">Original YouTube track level during translation (0% = mute original, 5% = subtle background). Separate from Translation voice volume.</string>
     <string name="vot_translation_volume">Translation voice volume</string>
     <string name="vot_mix_menu_title">Voice translation mix</string>
     <string name="vot_mix_options">Options</string>
     <string name="vot_mix_menu_hint">Video keeps playing. Adjust balance between original and translation.</string>
-    <string name="vot_auto_translate">Auto-translate (non-Russian audio)</string>
-    <string name="vot_auto_translate_desc">Automatically start translation for non-Russian audio (English, etc.).</string>
+    <string name="vot_auto_translate">Yandex auto-translation</string>
+    <string name="vot_auto_translate_desc">Automatically enable voice-over translation for non-Russian videos via Yandex AI.</string>
+    <string name="vot_pause_while_preparing">Pause video while preparing translation</string>
+    <string name="vot_pause_while_preparing_desc">Pauses playback until translation is ready, then automatically resumes.</string>
+    <string name="vot_original_language_title">Original language</string>
+    <string name="vot_original_language_auto">Auto detection</string>
     <string name="vot_pending_eta">Translation in about %d min</string>
     <string name="vot_pending_eta_short">~%d min</string>
     <string name="vot_pending_long">Waiting…</string>
@@ -448,8 +468,8 @@
     <string name="vot_already_russian">Video is already in Russian</string>
     <string name="vot_lively_fallback_standard">Lively voice unavailable, using standard voice</string>
     <string name="vot_speed_blocked">Turn off voice translation before changing speed</string>
-    <string name="vot_prefer_youtube_dub">Use YouTube auto-dub (Russian)</string>
-    <string name="vot_prefer_youtube_dub_desc">When available, switch to YouTube\'s Russian audio track instead of Yandex voice-over.</string>
+    <string name="vot_prefer_youtube_dub">Prioritize YouTube Russian audio track</string>
+    <string name="vot_prefer_youtube_dub_desc">When a native Russian audio track exists on YouTube, play it instead of Yandex voice-over.</string>
     <string name="vot_using_youtube_dub">Using YouTube Russian audio track</string>
     <string name="vot_disable_google_for_yandex">Turn off «YouTube auto-dub» in the voice translation menu first</string>
     <string name="vot_replace_dub_title">Replace dubbing with Yandex?</string>
@@ -734,6 +754,7 @@
     <string name="okhttp_desc">Compatible and stable network mode. Try it if you encounter issues with Cronet.</string>
     <string name="network_engine_auto">Auto (recommended)</string>
     <string name="network_engine_hint">If video playback works normally, leave on \'Auto\'. Change the network engine only when facing loading or buffering problems.</string>
+    <string name="network_engine_applied_on_next">Will be applied on next playback</string>
     <string name="select_channel_section">Open corresponding section when the app launched from ATV Channels</string>
     <string name="enable_voice_search_desc">The official app will be replaced with a so-called \"bridge\". A bridge helps to transfer global search requests to our app.</string>
     <string name="enable_master_password">Enable master password</string>
@@ -773,8 +794,21 @@
     <string name="default_stack_desc">SmartTube VOX will automatically select the best network mode for the current connection.</string>
     <string name="vox_live_return_to_live_prompt">This live segment is no longer available. Returning to live stream</string>
     <string name="vox_live_recovering_prompt">Recovering live stream…</string>
+    <string name="vox_live_recovering">Recovering live stream…</string>
+    <string name="vox_live_position_unavailable">Position is no longer available, returning to nearest moment</string>
+    <string name="vox_live_recovery_failed">Failed to recover live stream</string>
+    <string name="vox_live_stale_position">This part of the live stream is no longer available</string>
+    <string name="vox_live_refreshing">Refreshing live stream…</string>
+    <string name="vox_live_action_return_to_live">To live edge</string>
+    <string name="vox_player_recovery_failed">Could not restore connection</string>
+    <string name="vox_player_recovery_retry">Retry</string>
+    <string name="vox_player_recovery_exhausted_message">Could not restore video. Check connection or try another quality.</string>
+    <string name="vox_player_recovery_playback_exhausted_message">Could not restore playback. Try again or select another quality.</string>
+    <string name="vox_player_dns_error_message">Could not connect to video server. Check connection and DNS settings.</string>
+    <string name="vox_player_recovery_back">Back</string>
+    <string name="vox_decoder_fallback_session_toast">Decoder failure: quality lowered for this video only</string>
     <string name="vox_fixing_connection">Restoring connection…</string>
-    <string name="vox_fixing_dns">Restoring DNS resolving…</string>
+    <string name="vox_fixing_dns">Restoring connection…</string>
     <string name="vox_fixing_playback">Restoring playback…</string>
     <string name="item_postion">Position of</string>
     <string name="player_screen_off_dimming">Screen off dimming amount</string>
@@ -811,6 +845,7 @@
     <string name="hide_unwanted_content">Hide content</string>
     <string name="hide_watched_from_home">Hide watched videos from Home</string>
     <string name="hide_watched_from_watch_later">Remove watched videos from Watch later playlist</string>
+    <string name="remote_control_dial">Show in YouTube cast list (DIAL)</string>
     <string name="remote_control_permission">Background Remote control requires Overlay permission</string>
     <string name="login_from_browser">Login from browser</string>
     <string name="disable_remote_history">Disable history when using remote control</string>
@@ -841,6 +876,7 @@
     <string name="fullscreen_mode">Fullscreen mode (without system bars)</string>
     <string name="player_only_mode">Show only the player if the video is opened outside of the app</string>
     <string name="pinned_channel_rows">Show pinned channel as rows</string>
+    <string name="preferred_dns">Preferred DNS</string>
     <string name="prefer_google_dns">Prefer Google DNS</string>
     <string name="prefer_ipv4">Prefer IPv4 DNS</string>
     <string name="prefer_ipv4_desc">Could fix situations when the app isn\'t working at all.\nNote. May cause hangs and crashes (especially on Android 8 devices or Dune HD)</string>
@@ -879,6 +915,7 @@
     <string name="card_preview_full">Video with sound</string>
     <string name="card_preview">Card preview</string>
     <string name="card_unlocalized_titles">Unlocalized video titles</string>
+    <string name="card_quality_badges">Quality badges (4K, 1080p, HDR)</string>
     <string name="dont_resize_video_to_fit_dialog">Don\'t resize video to fit dialog</string>
     <string name="typing_corrections">Disable auto-correction while typing text</string>
     <string name="suggestions_horizontally_scrolled">Horizontally scrolled Suggestions</string>
@@ -911,6 +948,10 @@
     <string name="enable_conscrypt_desc">Improves HTTPS, TLS, and VPN compatibility on some devices, but may occasionally cause playback issues or slower network performance</string>
     <string name="network_settings">Network settings</string>
     <string name="comments_disabled">Comments are disabled for this video</string>
+    <string name="prefer_sabr_live">SABR live streams</string>
+    <string name="prefer_sabr_live_desc">Experimental SABR live streams. Enable only if you have trouble with regular live streams.</string>
+    <string name="live_edge">Keep up with live</string>
+    <string name="player_quick_skip_chapters">Next chapter with Up button</string>
     <plurals name="hours">
         <item quantity="one">%s hour</item>
         <item quantity="other">%s hours</item>
@@ -939,31 +980,43 @@
     <string name="vot_pending_waiting" translatable="false"></string>
     <string name="vot_ready" translatable="false"></string>
     <string name="vot_disabled" translatable="false"></string>
-    <string name="vot_error_timeout" translatable="false"></string>
-    <string name="vot_error_network" translatable="false"></string>
-    <string name="vot_error_server_unavailable" translatable="false"></string>
-    <string name="vot_error_rate_limited" translatable="false"></string>
-    <string name="vot_error_unsupported_video" translatable="false"></string>
-    <string name="vot_error_auth_rejected" translatable="false"></string>
-    <string name="vot_error_access_denied" translatable="false"></string>
-    <string name="vot_error_playback" translatable="false"></string>
+    <string name="vot_error_timeout">Translation timed out</string>
+    <string name="vot_error_network">Network error while fetching translation</string>
+    <string name="vot_error_server_unavailable">Yandex translation server is temporarily unavailable</string>
+    <string name="vot_error_rate_limited">Too many translation requests. Please try again later</string>
+    <string name="vot_error_unsupported_video">Translation is not available for this video</string>
+    <string name="vot_error_auth_rejected">Yandex ID authorization failed. Please sign in again in settings</string>
+    <string name="vot_error_account_required">You need to log in to use this feature</string>
+    <string name="vot_error_token_expired">Session expired. Log in again</string>
+    <string name="vot_voice_standard_title">Standard voices</string>
+    <string name="vot_voice_standard_desc">Fast and high-quality voiceover</string>
+    <string name="vot_voice_live_title">Live voices</string>
+    <string name="vot_voice_live_desc">Maximum similarity. As if everyone knows Russian</string>
+    <string name="vot_error_access_denied">The translation service denied this request</string>
+    <string name="vot_error_playback">Failed to play translation</string>
     <string name="vot_unknown_lang_manual" translatable="false"></string>
-    <string name="vot_progress_preparing" translatable="false"></string>
-    <string name="vot_progress_starting" translatable="false"></string>
-    <string name="vot_progress_waiting_eta" translatable="false"></string>
-    <string name="vot_progress_still_waiting" translatable="false"></string>
-    <string name="vot_progress_ready" translatable="false"></string>
-    <string name="vot_progress_error" translatable="false"></string>
-    <string name="vot_progress_timeout" translatable="false"></string>
-    <string name="vot_progress_waiting_title" translatable="false"></string>
-    <string name="vot_progress_subtitle_default" translatable="false"></string>
-    <string name="vot_progress_subtitle_ready" translatable="false"></string>
-    <string name="vot_progress_retry_title" translatable="false"></string>
-    <string name="vot_progress_retry_countdown" translatable="false"></string>
+    <string name="vot_progress_looking_up">Ищем готовый перевод…</string>
+    <string name="vot_progress_lookup_ready">Найден готовый перевод</string>
+    <string name="vot_progress_preparing">Подготовка перевода</string>
+    <string name="vot_progress_starting">Запуск перевода…</string>
+    <string name="vot_progress_waiting_eta">~ %s</string>
+    <string name="vot_progress_waiting_eta_format">Перевод будет готов примерно через %s</string>
+    <string name="vot_progress_still_waiting">Перевод задерживается…</string>
+    <string name="vot_progress_ready">Перевод готов</string>
+    <string name="vot_progress_switching">Переключаем на русский</string>
+    <string name="vot_progress_error">Не удалось перевести</string>
+    <string name="vot_progress_timeout">Не удалось перевести</string>
+    <string name="vot_progress_waiting_title">Подготовка перевода</string>
+    <string name="vot_progress_subtitle_default">Индикатор остаётся до завершения</string>
+    <string name="vot_progress_subtitle_ready">Нажмите кнопку перевода для включения</string>
+    <string name="vot_progress_retry_title">Повторная попытка %1$d/%2$d</string>
+    <string name="vot_progress_retry_countdown">через %d с</string>
     <string name="vot_auto_activate_ready" translatable="false"></string>
     <string name="vot_auto_activate_ready_desc" translatable="false"></string>
     <string name="vot_translation_activated" translatable="false"></string>
-    <string name="vot_progress_subtitle_press_to_enable" translatable="false"></string>
+    <string name="vot_progress_delayed">Перевод задерживается…</string>
+    <string name="vot_progress_attaching">Подключаем перевод…</string>
+    <string name="vot_progress_subtitle_press_to_enable">Нажмите кнопку перевода для включения</string>
     <!-- Device Code Flow placeholders — overridden in stvot flavor -->
     <string name="vot_device_auth_title" translatable="false"></string>
     <string name="vot_device_auth_step1" translatable="false"></string>
@@ -982,6 +1035,10 @@
     <string name="vot_device_auth_broker_unavailable" translatable="false"></string>
     <string name="vot_player_button_switch" translatable="false"></string>
     <string name="vot_player_button_switch_desc" translatable="false"></string>
+    <string name="settings_download_button" translatable="false"></string>
+    <string name="settings_download_button_desc" translatable="false"></string>
+    <string name="vot_target_language" translatable="false"></string>
+    <string name="vot_error_unsupported_language">Translation from this language is not yet available</string>
     <string name="vot_player_hud_hint" translatable="false"></string>
     <string name="vot_onboarding_ok" translatable="false"></string>
     <string name="vot_onboarding_never" translatable="false"></string>
@@ -1068,6 +1125,11 @@
     <string name="vox_channel_group_name_empty">Name cannot be empty</string>
     <string name="vox_channel_group_name_too_long">Name cannot exceed 50 characters</string>
     <string name="vox_channel_group_save_error">Failed to save channel group</string>
+    <string name="vox_channel_group_pin_to_sidebar">Pin to sidebar</string>
+    <string name="vox_channel_group_channel_order">Channel order</string>
+    <string name="vox_channel_group_move_up">Move up</string>
+    <string name="vox_channel_group_move_down">Move down</string>
+    <string name="vox_player_oom_error">Недостаточно памяти для продолжения воспроизведения</string>
 
     <!-- VOX Update Channels & Diagnostics Policy -->
     <string name="vox_update_channel">Update Channel</string>
@@ -1085,12 +1147,29 @@
     <string name="vox_update_channel_stable_switch_message">You switched to the stable update channel. Allow sending rare anonymous diagnostics (every 72h) to help developers detect critical issues?</string>
     <string name="vox_update_channel_stable_opt_in_diag">Allow rare anonymous diagnostics</string>
 
+    <string name="vox_abi_selector_title">APK Architecture (OTA)</string>
+    <string name="vox_abi_auto_keep">Follow Installed (Auto)</string>
+    <string name="vox_abi_auto_keep_desc">Keep the currently installed APK variant</string>
+    <string name="vox_abi_universal">Universal (all ABIs)</string>
+    <string name="vox_abi_arm64">arm64-v8a (64-bit ARM)</string>
+    <string name="vox_abi_armeabi">armeabi-v7a (32-bit ARM)</string>
+    <string name="vox_abi_x86">x86 (32-bit Intel/AVD)</string>
+    <string name="vox_abi_incompatible_suffix"> (not supported by this device)</string>
+    <string name="vox_abi_migration_title">Optimize Update Architecture</string>
+    <string name="vox_abi_migration_message">You are currently running the Universal build. Switch future OTA updates to your device\'s native %s architecture for smaller downloads?</string>
+    <string name="vox_abi_migration_switch_btn">Switch to %s</string>
+    <string name="vox_abi_migration_keep_btn">Keep Universal</string>
+
     <string name="vox_diagnostics_mode_title">Auto-Diagnostics Mode</string>
     <string name="vox_diagnostics_mode_disabled">Disabled</string>
     <string name="vox_diagnostics_mode_test">Test Channel (Active, every 6h)</string>
     <string name="vox_diagnostics_mode_stable">Stable Channel (Active, every 72h)</string>
     <string name="vox_diagnostics_auto_toggle">Automatic diagnostics submission</string>
     <string name="vox_diagnostics_auto_toggle_desc">Anonymous collection of technical errors without personal data</string>
+    <string name="vox_beta_privacy_notice_title">Beta Version Diagnostics</string>
+    <string name="vox_beta_privacy_notice_message">SmartTube VOX Beta may automatically submit anonymized technical error reports to help diagnose and resolve issues faster.\n\nStrictly NOT collected:\n• Video titles and watch history\n• Accounts, OAuth/access/refresh tokens\n• Cookies, IP/MAC, and Wi-Fi SSIDs\n• Signed URLs and request query parameters\n• Subtitle text, translation text, and user input\n\nYou can disable or customize this anytime in Diagnostics &amp; Logs settings.</string>
+    <string name="vox_beta_privacy_notice_btn_ok">Understood</string>
+    <string name="vox_beta_privacy_notice_btn_settings">Diagnostics Settings</string>
 
     <string name="vox_ota_error_no_update">You have the latest version installed</string>
     <string name="vox_ota_error_dns">DNS error while reaching update server</string>
@@ -1101,4 +1180,45 @@
     <string name="vox_ota_error_release_not_found">Update data not found on server</string>
     <string name="vox_ota_error_invalid_release">Invalid update data format</string>
     <string name="vox_ota_error_version_not_newer">Found version is not newer than current</string>
+    <string name="vox_analytics_heartbeat_toggle">Anonymous Activity Analytics</string>
+    <string name="vox_analytics_heartbeat_toggle_desc">Active fleet estimation (every 30 min during playback, zero personal data)</string>
+    <string name="vox_analytics_mode_enabled">Enabled (every 30 min)</string>
+    <string name="vox_analytics_mode_disabled">Disabled by user</string>
+
+    <!-- Video Transport Preference -->
+    <string name="vox_video_transport_preference">Video Transport Protocol</string>
+    <string name="vox_video_transport_auto">Auto (recommended)</string>
+    <string name="vox_video_transport_auto_desc">DASH by default, safe automatic fallback to SABR on failure</string>
+    <string name="vox_video_transport_dash">DASH</string>
+    <string name="vox_video_transport_dash_desc">Standard ExoPlayer DASH streaming (SmartTube default)</string>
+    <string name="vox_video_transport_sabr">SABR (experimental)</string>
+    <string name="vox_video_transport_sabr_desc">UMP-framed SABR protocol for VOD with safe DASH fallback on error</string>
+
+    <!-- VOX User Journey Recorder -->
+    <string name="vox_user_journey_title">User Journey Recorder</string>
+    <string name="vox_user_journey_mode">User Journey Mode</string>
+    <string name="vox_user_journey_mode_off">Disabled</string>
+    <string name="vox_user_journey_mode_standard">Standard (anonymous, no content data)</string>
+    <string name="vox_user_journey_mode_detailed">Detailed (timeline of actions, 24h)</string>
+    <string name="vox_user_journey_include_content">Include watched video details</string>
+    <string name="vox_user_journey_include_content_desc">Attention: logs video titles and IDs locally on device for playback troubleshooting.</string>
+    <string name="vox_user_journey_view">View recorded user journey</string>
+    <string name="vox_user_journey_view_empty">User journey timeline is empty</string>
+    <string name="vox_user_journey_export">Export user journey (JSON to clipboard)</string>
+    <string name="vox_user_journey_exported">User journey JSON copied to clipboard</string>
+    <string name="vox_user_journey_clear">Clear recorded user journey</string>
+    <string name="vox_user_journey_cleared">Recorded user journey cleared</string>
+    <string name="vox_user_journey_crash_snapshot">Previous crash snapshot</string>
+    <string name="vox_user_journey_crash_snapshot_clear">Clear crash snapshot</string>
+    <string name="vox_user_journey_crash_snapshot_cleared">Crash snapshot cleared</string>
+
+    <!-- VOX Backup/Restore Recovery -->
+    <string name="vox_restore_recovery_action">Recover interrupted restore</string>
+    <string name="vox_restore_recovery_confirm">Restore previous app settings and data from the recovery snapshot?</string>
+    <string name="vox_restore_recovery_blocked">Restore is blocked due to an interrupted restore (%s). Recover the previous state first.</string>
+    <string name="vox_restore_recovery_complete_restart">Recovery complete. Restarting app to apply restored settings…</string>
+    <string name="vox_restore_recovery_failed">Automatic recovery did not complete (%s). Do not retry backup import until recovery succeeds.</string>
+    <string name="player_engine_title">Player engine</string>
+    <string name="player_engine_legacy">Legacy (recommended)</string>
+    <string name="player_engine_media3">Media3 (experimental)</string>
 </resources>

@@ -423,7 +423,20 @@ public class TrackSelectorManager implements TrackSelectorCallback {
         // enable renderer
         mRenderers[rendererIndex].isDisabled = false;
 
-        MediaTrack matchedTrack = findBestMatch(track);
+        MediaTrack matchedTrack = null;
+        if (track.groupIndex >= 0 && track.trackIndex >= 0
+                && track.groupIndex < mRenderers[rendererIndex].mediaTracks.length
+                && mRenderers[rendererIndex].mediaTracks[track.groupIndex] != null
+                && track.trackIndex < mRenderers[rendererIndex].mediaTracks[track.groupIndex].length) {
+            MediaTrack direct = mRenderers[rendererIndex].mediaTracks[track.groupIndex][track.trackIndex];
+            if (direct != null && (track.format == null || direct.format == null || Helpers.equals(direct.format.id, track.format.id))) {
+                matchedTrack = direct;
+            }
+        }
+
+        if (matchedTrack == null) {
+            matchedTrack = findBestMatch(track);
+        }
         
         setSelection(matchedTrack.rendererIndex, matchedTrack.groupIndex, matchedTrack.trackIndex);
 
@@ -469,14 +482,71 @@ public class TrackSelectorManager implements TrackSelectorCallback {
         invalidate();
     }
 
+    private boolean mPreferTranslatedLocalAudio;
+
     public void setMergedSource(boolean mergedSource) {
         mIsMergedSource = mergedSource;
+    }
+
+    public void setPreferTranslatedLocalAudio(boolean prefer) {
+        mPreferTranslatedLocalAudio = prefer;
+    }
+
+    public static MediaTrack findTranslatedLocalAudioTrack(MediaTrack[][] mediaTracks) {
+        if (mediaTracks == null) {
+            return null;
+        }
+        int totalAudioTracks = 0;
+        boolean hasNonDefaultAudioTrack = false;
+        MediaTrack defaultFlagCandidate = null;
+        MediaTrack secondTrackMpegCandidate = null;
+
+        for (MediaTrack[] group : mediaTracks) {
+            if (group == null) continue;
+            for (MediaTrack track : group) {
+                if (track == null || track.format == null) continue;
+                int currentAudioIndex = totalAudioTracks++;
+                String lang = track.format.language != null ? track.format.language.toLowerCase() : "";
+                String label = track.format.label != null ? track.format.label.toLowerCase() : "";
+                if (lang.startsWith("ru") || lang.startsWith("rus") || lang.contains("рус")
+                        || label.contains("перевод") || label.contains("translation") || label.contains("vox_translated")) {
+                    return track;
+                }
+                if ((track.format.selectionFlags & com.google.android.exoplayer2.C.SELECTION_FLAG_DEFAULT) != 0) {
+                    defaultFlagCandidate = track;
+                } else {
+                    hasNonDefaultAudioTrack = true;
+                }
+                boolean isMpeg = "audio/mpeg".equalsIgnoreCase(track.format.sampleMimeType)
+                        || "audio/mp3".equalsIgnoreCase(track.format.sampleMimeType);
+                if (isMpeg && ("3".equals(track.format.id) || currentAudioIndex >= 1) && secondTrackMpegCandidate == null) {
+                    secondTrackMpegCandidate = track;
+                }
+            }
+        }
+        if (totalAudioTracks >= 2) {
+            if (defaultFlagCandidate != null && hasNonDefaultAudioTrack) {
+                return defaultFlagCandidate;
+            }
+            if (secondTrackMpegCandidate != null) {
+                return secondTrackMpegCandidate;
+            }
+        }
+        return null;
     }
 
     private MediaTrack findBestMatch(MediaTrack originTrack) {
         Log.d(TAG, "findBestMatch: Starting: " + originTrack.format);
 
         Renderer renderer = mRenderers[originTrack.rendererIndex];
+
+        if (mPreferTranslatedLocalAudio && originTrack instanceof AudioTrack && renderer != null) {
+            MediaTrack translatedTrack = findTranslatedLocalAudioTrack(renderer.mediaTracks);
+            if (translatedTrack != null) {
+                Log.i(TAG, "findBestMatch: Preferring local translated audio track: " + translatedTrack.format);
+                return translatedTrack;
+            }
+        }
 
         MediaTrack result = createAutoSelection(originTrack.rendererIndex);
 
@@ -537,7 +607,12 @@ public class TrackSelectorManager implements TrackSelectorCallback {
                                 result = mediaTrack;
                             }
                         } else if (compare > 0) {
-                            if (!MediaTrack.preferByCodec(result, mediaTrack)) {
+                            boolean isStrictVideoResUpgrade = mediaTrack instanceof VideoTrack
+                                    && result instanceof VideoTrack
+                                    && mediaTrack.format != null
+                                    && result.format != null
+                                    && TrackSelectorUtil.getRealHeight(mediaTrack.format) > TrackSelectorUtil.getRealHeight(result.format);
+                            if (isStrictVideoResUpgrade || !MediaTrack.preferByCodec(result, mediaTrack)) {
                                 result = mediaTrack;
                             }
                         }
@@ -605,7 +680,7 @@ public class TrackSelectorManager implements TrackSelectorCallback {
      * Trying to filter languages preferred by the user
      */
     private MediaTrack[][] filterByLanguage(MediaTrack[][] trackGroupList, MediaTrack originTrack) {
-        if (!(originTrack instanceof AudioTrack) || trackGroupList.length <= 2) { // non-translated list has max 2 groups
+        if (!(originTrack instanceof AudioTrack)) {
             return trackGroupList;
         }
 
@@ -621,6 +696,11 @@ public class TrackSelectorManager implements TrackSelectorCallback {
         if (originTrack.isSaved) {
             resultLanguage = TextUtils.isEmpty(audioLanguage) ? null : audioLanguage; // None/Default selection ("")
             originLanguage = null; // fallback to the default language
+        } else if (TextUtils.isEmpty(audioLanguage)) {
+            // User globally prefers "Original" audio: do not lock to YouTube's auto-selected dub
+            originLanguage = null;
+        } else {
+            resultLanguage = audioLanguage;
         }
 
         List<MediaTrack[]> resultTracks = null;

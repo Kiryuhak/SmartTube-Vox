@@ -18,12 +18,16 @@ import com.liskovsoft.smartyoutubetv2.common.utils.AppDialogUtil;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.youtubeapi.service.internal.MediaServiceData;
 
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory;
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode;
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger;
+import java.util.HashMap;
+import java.util.Map;
 import javax.annotation.Nullable;
-
 public class VideoStateController extends BasePlayerController {
     private static final String TAG = VideoStateController.class.getSimpleName();
     private static final long MUSIC_VIDEO_MAX_DURATION_MS = 6 * 60 * 1000;
-    private static final long RESTORE_LIVE_BUFFER_MS = 60_000;
+    private static final long NEAR_LIVE_EDGE_MS = 60_000;
     private static final long DEFAULT_LIVE_BUFFER_MS = 60_000; // Minimum issues
     private static final long OFFICIAL_LIVE_BUFFER_MS = 15_000; // Official app buffer
     private static final long LIVE_BUFFER_MS = OFFICIAL_LIVE_BUFFER_MS;
@@ -40,7 +44,8 @@ public class VideoStateController extends BasePlayerController {
     @Nullable
     private Boolean mIsRestoreActualLive;
     private long mSleepTimerStartMs;
-
+    private boolean mIsApplyingProgrammaticSpeed;
+    private Boolean mRestoreLiveEdge;
     @Override
     public void onInit() {
         mSleepTimerStartMs = System.currentTimeMillis();
@@ -52,6 +57,7 @@ public class VideoStateController extends BasePlayerController {
      */
     @Override
     public void onNewVideo(Video item) {
+        if (item == null) return;
         // Ensure that we aren't running on presenter init stage
         if (getPlayer() != null && getPlayer().containsMedia()) {
             //if (!item.equals(getVideo())) { // a video might be opened twice (when remote connection enabled). Fix for that.
@@ -66,17 +72,28 @@ public class VideoStateController extends BasePlayerController {
 
         if (!item.equals(getVideo())) {
             mNewVideoTimeMs = System.currentTimeMillis();
+            getPlayerData().setTempVideoFormat(null);
+            getPlayerData().setTempAudioFormat(null);
+            getPlayerData().setTempSubtitleFormat(null);
         }
 
         setPlayEnabled(true); // video just added
-
-        getPlayerData().setTempVideoFormat(null);
 
         enableIncognitoIfNeeded(item);
 
         // Don't do reset on videoLoaded state because this will influences minimized music videos.
         resetPositionIfNeeded(item);
         resetGlobalSpeedIfNeeded();
+
+        if (getContext() != null) {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(getContext())
+                        .startNewPlaybackSession();
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(getContext())
+                        .recordPlayback("PLAYBACK_OPEN", item != null ? item.getTitle() : null, item != null ? item.videoId : null, 0L);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -85,7 +102,7 @@ public class VideoStateController extends BasePlayerController {
         if (getPlayer() != null && getPlayer().getPositionMs() > BEGIN_THRESHOLD_MS) {
             saveState(); // in case the user wants to go to previous video
             getPlayer().setPositionMs(100);
-            mIsRestoreActualLive = false;
+            mRestoreLiveEdge = false;
             return true;
         }
 
@@ -96,7 +113,7 @@ public class VideoStateController extends BasePlayerController {
     @Override
     public boolean onNextClicked() {
         // Seek to the actual live position on next
-        if (seekToActualLivePosition()) {
+        if (trySeekToLiveEdge()) {
             return true;
         }
 
@@ -185,13 +202,19 @@ public class VideoStateController extends BasePlayerController {
 
     @Override
     public void onMetadata(MediaItemMetadata metadata) {
+        if (metadata != null && metadata.getVideoId() != null && getVideo() != null &&
+                !metadata.getVideoId().equals(getVideo().videoId)) {
+            return;
+        }
+
         // Channel info should be loaded at this point
         if (getVideo() != null && !getVideo().isRemote) {
             restoreSubtitleFormat();
         }
 
         // Need to contain channel id
-        restoreSpeedAndPositionIfNeeded();
+        restoreSpeedIfNeeded();
+        restoreLivePositionIfNeeded();
 
         // NOTE: needed for the restore after oom crash?
         saveState(); // start watching?
@@ -202,6 +225,14 @@ public class VideoStateController extends BasePlayerController {
         // Need a delay while player internal state changed
         Utils.post(mUpdateHistory);
         mIsRestoreActualLive = false;
+        if (getVideo() != null && getVideo().isLive) {
+            Video video = getVideo();
+            long dur = getPlayer() != null ? getPlayer().getDurationMs() : video.getDurationMs();
+            float spd = getPlayer() != null ? getPlayer().getSpeed() : 1.0f;
+            State updatedState = new State(video, positionMs, dur, spd);
+            getStateService().save(updatedState);
+            video.sync(updatedState);
+        }
     }
 
     @Override
@@ -229,6 +260,15 @@ public class VideoStateController extends BasePlayerController {
 
         // In this state video length is not undefined.
         restoreState();
+        restoreSpeedIfNeeded();
+
+        if (getContext() != null) {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(getContext())
+                        .recordPlayback("PLAYBACK_LOADED", item != null ? item.getTitle() : null, item != null ? item.videoId : null, getPlayer() != null ? getPlayer().getPositionMs() : 0L);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -238,8 +278,16 @@ public class VideoStateController extends BasePlayerController {
         // throttle seeking calls
         Utils.removeCallbacks(mUpdateHistory);
 
-        if (isRestoreActualLive()) {
-            seekToActualLivePosition();
+        if (shouldRestoreLiveEdge()) {
+            trySeekToLiveEdge();
+        }
+
+        if (getContext() != null) {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(getContext())
+                        .recordPlayback("PLAYBACK_PLAY", getVideo() != null ? getVideo().getTitle() : null, getVideo() != null ? getVideo().videoId : null, getPlayer() != null ? getPlayer().getPositionMs() : 0L);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -249,6 +297,14 @@ public class VideoStateController extends BasePlayerController {
         showHideScreensaver(true);
         // throttle seeking calls
         Utils.postDelayed(mUpdateHistory, 10_000);
+
+        if (getContext() != null) {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(getContext())
+                        .recordPlayback("PLAYBACK_PAUSE", getVideo() != null ? getVideo().getTitle() : null, getVideo() != null ? getVideo().videoId : null, getPlayer() != null ? getPlayer().getPositionMs() : 0L);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override
@@ -284,12 +340,13 @@ public class VideoStateController extends BasePlayerController {
     @Override
     public void onBuffering() {
         // Restore speed on LIVE end or after seek
-        restoreSpeedAndPositionIfNeeded();
+        restoreSpeedIfNeeded();
+        restoreLivePositionIfNeeded();
 
         // Live stream starts to buffer after the end
         showHideScreensaver(true);
 
-        setRestoreActualLive();
+        initRestoreLiveEdge();
     }
 
     @Override
@@ -304,7 +361,11 @@ public class VideoStateController extends BasePlayerController {
             return;
         }
 
-        getPlayerData().setSpeed(getVideo().channelId, speed);
+        if (mIsApplyingProgrammaticSpeed) {
+            return;
+        }
+
+        handleUserSpeedChange(speed);
     }
 
     @Override
@@ -328,20 +389,24 @@ public class VideoStateController extends BasePlayerController {
 
         fitVideoIntoDialog();
 
-        float lastSpeed = getPlayerData().getSpeed(getVideo().channelId);
-        if (Helpers.floatEquals(lastSpeed, 1.0f)) {
-            lastSpeed = getPlayerData().getLastSpeed();
-        }
-        State state = getStateService().getByVideoId(getVideo() != null ? getVideo().videoId : null);
-        if (state != null && getPlayerData().isSpeedPerVideoEnabled()) {
-            lastSpeed = !Helpers.floatEquals(1.0f, state.speed) ? state.speed : lastSpeed;
-            getStateService().save(new State(state.video, state.positionMs, state.durationMs, enabled ? 1.0f : lastSpeed));
+        float targetSpeed;
+        if (enabled) {
+            targetSpeed = 1.0f;
+        } else {
+            float preferredSpeed = resolveDesiredSpeed(getVideo());
+            if (Helpers.floatEquals(preferredSpeed, 1.0f)) {
+                preferredSpeed = getPlayerData().getLastSpeed();
+            }
+            if (Helpers.floatEquals(preferredSpeed, 1.0f)) {
+                preferredSpeed = getPlayerData().getSpeed();
+            }
+            targetSpeed = !Helpers.floatEquals(preferredSpeed, 1.0f) ? preferredSpeed : 1.25f;
         }
 
-        if (Helpers.floatEquals(lastSpeed, 1.0f) || getPlayerTweaksData().isSpeedButtonOldBehaviorEnabled()) {
+        if (Helpers.floatEquals(targetSpeed, 1.0f) && getPlayerTweaksData().isSpeedButtonOldBehaviorEnabled()) {
             onSpeedLongClicked(enabled);
         } else {
-            getPlayer().setSpeed(enabled ? 1.0f : lastSpeed);
+            getPlayer().setSpeed(targetSpeed);
         }
     }
 
@@ -410,9 +475,7 @@ public class VideoStateController extends BasePlayerController {
     }
 
     private void resetGlobalSpeedIfNeeded() {
-        if (!getPlayerData().isAllSpeedEnabled()) {
-            getPlayerData().setSpeed(1.0f);
-        }
+        // Policy resolver dynamically handles all four modes without destroying user preferences
     }
 
     private void resetPosition(Video video) {
@@ -462,11 +525,20 @@ public class VideoStateController extends BasePlayerController {
             return;
         }
 
-        getPlayer().setFormat(getPlayerData().getFormat(FormatItem.TYPE_AUDIO));
+        if (getPlayerData().getTempAudioFormat() != null) {
+            getPlayer().setFormat(getPlayerData().getTempAudioFormat());
+        } else {
+            getPlayer().setFormat(getPlayerData().getFormat(FormatItem.TYPE_AUDIO));
+        }
     }
 
     private void restoreSubtitleFormat() {
         if (getPlayer() == null) {
+            return;
+        }
+
+        if (getPlayerData().getTempSubtitleFormat() != null) {
+            getPlayer().setFormat(getPlayerData().getTempSubtitleFormat());
             return;
         }
 
@@ -533,14 +605,15 @@ public class VideoStateController extends BasePlayerController {
         long remainsMs = durationMs - positionMs;
         boolean isPositionActual = remainsMs > 1_000;
         boolean isLiveBroken = video.isLive && durationMs <= 30_000; // live without a history
+        float speedToSave = resolveDesiredSpeed(video);
         if (isPositionActual && !isLiveBroken) { // partially viewed
-            State state = new State(video, positionMs, durationMs, getPlayer().getSpeed());
+            State state = new State(video, positionMs, durationMs, speedToSave);
             getStateService().save(state);
             // Sync video. You could safely use it later to restore state.
             video.sync(state);
         } else { // fully viewed
             // Mark video as fully viewed. This could help to restore proper progress marker on the video card later.
-            getStateService().save(new State(video, durationMs, durationMs, getPlayer().getSpeed()));
+            getStateService().save(new State(video, durationMs, durationMs, speedToSave));
             video.markFullyViewed();
         }
 
@@ -551,6 +624,19 @@ public class VideoStateController extends BasePlayerController {
         Video item = getVideo();
 
         if (getPlayer() == null || item == null) {
+            return;
+        }
+
+        // Prioritize explicit user seek target over stale database state
+        if (item.pendingPosMs > 0) {
+            getPlayer().setPositionMs(item.pendingPosMs);
+            if (!mIsPlayBlocked) {
+                boolean playEnabled = isPlayEnabled();
+                getPlayer().setPlayWhenReady(playEnabled);
+                if (!getPlayer().isOverlayShown()) {
+                    getPlayer().showOverlay(!playEnabled);
+                }
+            }
             return;
         }
 
@@ -566,9 +652,19 @@ public class VideoStateController extends BasePlayerController {
         }
 
         // Set actual position for live videos with uncommon length
-        if (item.isLive && (state == null || state.durationMs - state.positionMs < Math.max(RESTORE_LIVE_BUFFER_MS, getLiveThreshold()))) {
+        if (item.isLive && (state == null || state.durationMs - state.positionMs < Math.max(NEAR_LIVE_EDGE_MS, getLiveThresholdMs()))) {
             // Add buffer. Should I take into account segment offset???
-            state = new State(item, getPlayer().getDurationMs() - getLiveBuffer());
+            state = new State(item, getPlayer().getDurationMs() - getLiveBufferMs());
+        }
+
+        if (item.isLive && state != null) {
+            long durationMs = getPlayer().getDurationMs();
+            if (durationMs > 0) {
+                long maxSafePos = Math.max(0L, durationMs - getLiveBufferMs());
+                if (state.positionMs < 0L || state.positionMs > durationMs) {
+                    state = new State(item, maxSafePos);
+                }
+            }
         }
 
         // Do I need to check that item isn't live? (state != null && !item.isLive)
@@ -577,7 +673,7 @@ public class VideoStateController extends BasePlayerController {
         }
 
         if (!mIsPlayBlocked) {
-            boolean playEnabled = getPlayEnabled();
+            boolean playEnabled = isPlayEnabled();
             getPlayer().setPlayWhenReady(playEnabled);
             if (!getPlayer().isOverlayShown()) {
                 getPlayer().showOverlay(!playEnabled);
@@ -613,38 +709,132 @@ public class VideoStateController extends BasePlayerController {
         }
     }
 
-    private void restoreSpeedAndPositionIfNeeded() {
+    private void restoreLivePositionIfNeeded() {
+        if (getPlayer() == null || getVideo() == null) {
+            return;
+        }
+
+        if (com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxPendingSeekCoordinator.instance().hasActivePendingSeek()) {
+            return;
+        }
+
+        Video item = getVideo();
+        if (item.pendingPosMs > 0) {
+            return;
+        }
+
+        if (isLiveEnd()) {
+            getPlayer().setPositionMs(getPlayer().getDurationMs() - getLiveBufferMs());
+        }
+    }
+
+    private void restoreSpeedIfNeeded() {
         if (getPlayer() == null || getVideo() == null) {
             return;
         }
 
         Video item = getVideo();
+        float effectiveSpeed = calculateEffectiveSpeed(item);
+        float currentSpeed = getPlayer().getSpeed();
 
-        boolean liveEnd = isLiveEnd();
-
-        // Position
-        if (liveEnd) {
-            getPlayer().setPositionMs(getPlayer().getDurationMs() - getLiveBuffer());
-        }
-
-        // Speed
-        if (liveEnd || isMusicVideo()) {
-            getPlayer().setSpeed(1.0f);
+        if (currentSpeed <= 0 || !Helpers.floatEquals(currentSpeed, effectiveSpeed)) {
+            applySpeed(effectiveSpeed);
         } else {
-            State state = getStateService().getByVideoId(item.videoId);
-            float speed = getPlayerData().getSpeed(item.channelId);
-            getPlayer().setSpeed(
-                    state != null && getPlayerData().isSpeedPerVideoEnabled() ? state.speed :
-                            getPlayerData().isAllSpeedEnabled() || item.channelId != null ? speed : 1.0f
-            );
+            getPlayer().setButtonState(R.id.action_video_speed, effectiveSpeed != 1.0f ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
         }
+    }
+
+    private void applySpeed(float speed) {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        logSpeedEvent(VoxLogCode.SPEED_APPLIED, "RESTORE", speed);
+
+        mIsApplyingProgrammaticSpeed = true;
+        try {
+            getPlayer().setSpeed(speed);
+            getPlayer().setButtonState(R.id.action_video_speed, speed != 1.0f ? PlayerUI.BUTTON_ON : PlayerUI.BUTTON_OFF);
+        } finally {
+            mIsApplyingProgrammaticSpeed = false;
+        }
+    }
+
+    public float resolveDesiredSpeed(Video video) {
+        if (video == null) {
+            return 1.0f;
+        }
+
+        if (getPlayerData().isSpeedPerVideoEnabled()) {
+            State state = getStateService().getByVideoId(video.videoId);
+            return (state != null && state.speed > 0) ? state.speed : 1.0f;
+        }
+
+        if (getPlayerData().isSpeedPerChannelEnabled()) {
+            if (video.channelId != null) {
+                return getPlayerData().getSpeed(video.channelId);
+            }
+            return 1.0f;
+        }
+
+        if (getPlayerData().isAllSpeedEnabled()) {
+            float speed = getPlayerData().getSpeed(null);
+            return speed > 0 ? speed : 1.0f;
+        }
+
+        return 1.0f;
+    }
+
+    private float calculateEffectiveSpeed(Video video) {
+        if (video == null) {
+            return 1.0f;
+        }
+        if (isLiveEnd() || isMusicVideo() || (video.isLive && isNearLiveEdge())) {
+            logSpeedEvent(VoxLogCode.SPEED_RESET_REASON, isMusicVideo() ? "MUSIC_VIDEO" : "LIVE_END", 1.0f);
+            return 1.0f;
+        }
+        return resolveDesiredSpeed(video);
+    }
+
+    private void handleUserSpeedChange(float speed) {
+        Video video = getVideo();
+        if (video == null) {
+            return;
+        }
+
+        logSpeedEvent(VoxLogCode.SPEED_USER_CHANGED, "USER", speed);
+
+        if (getPlayerData().isSpeedPerVideoEnabled()) {
+            State state = getStateService().getByVideoId(video.videoId);
+            getStateService().save(new State(video, state != null ? state.positionMs : 0, state != null ? state.durationMs : 0, speed));
+        } else if (getPlayerData().isSpeedPerChannelEnabled()) {
+            getPlayerData().setSpeed(video.channelId, speed);
+        } else if (getPlayerData().isAllSpeedEnabled()) {
+            getPlayerData().setSpeed(null, speed);
+        } else {
+            getPlayerData().setLastSpeed(speed);
+        }
+    }
+
+    private void logSpeedEvent(String code, String trigger, float speed) {
+        try {
+            Map<String, String> ctx = new HashMap<>();
+            String mode = getPlayerData().isAllSpeedEnabled() ? "ALL" :
+                    getPlayerData().isSpeedPerChannelEnabled() ? "PER_CHANNEL" :
+                    getPlayerData().isSpeedPerVideoEnabled() ? "PER_VIDEO" : "NONE";
+            ctx.put("policy", mode);
+            ctx.put("trigger", trigger);
+            ctx.put("speed", String.valueOf(speed));
+            VoxSafeLogger.d(VoxLogCategory.PLAYER, code, "Speed event: " + code, ctx);
+            Log.d("VoxSpeedE2E", "SPEED_EVENT: code=" + code + ", trigger=" + trigger + ", speed=" + speed + ", actualExoSpeed=" + (getPlayer() != null ? getPlayer().getSpeed() : -1f) + ", policy=" + mode);
+        } catch (Throwable ignored) {}
     }
 
     public void blockPlay(boolean block) {
         mIsPlayBlocked = block;
     }
 
-    public boolean getPlayEnabled() {
+    public boolean isPlayEnabled() {
         return mIsPlayEnabled;
     }
 
@@ -696,7 +886,8 @@ public class VideoStateController extends BasePlayerController {
     private void showHideScreensaver(boolean show) {
         ScreensaverManager screensaverManager = getScreensaverManager();
 
-        if (screensaverManager == null) {
+        // Card previews shouldn't keep the screen on
+        if (screensaverManager == null || isEmbedPlayer()) {
             return;
         }
 
@@ -713,7 +904,7 @@ public class VideoStateController extends BasePlayerController {
         }
 
         Video item = getVideo();
-        return item.belongsToMusic();
+        return item.belongsToMusic() || (item.category != null && "Music".equalsIgnoreCase(item.category));
     }
 
     //private void setPositionMs(long positionMs) {
@@ -760,14 +951,29 @@ public class VideoStateController extends BasePlayerController {
             return false;
         }
 
-        return getPlayer().getDurationMs() - getPlayer().getPositionMs() <= 1_000;
+        if (com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxPendingSeekCoordinator.instance().hasActivePendingSeek()) {
+            return false;
+        }
+
+        if (getVideo().pendingPosMs > 0) {
+            return false;
+        }
+
+        long duration = getPlayer().getDurationMs();
+        long position = getPlayer().getPositionMs();
+
+        if (duration <= 5_000 || position <= 0) {
+            return false;
+        }
+
+        return duration - position <= 1_000;
     }
 
-    private long getLiveThreshold() {
-        return getLiveBuffer() + 5_000;
+    private long getLiveThresholdMs() {
+        return getLiveBufferMs() + 5_000;
     }
 
-    private long getLiveBuffer() {
+    private long getLiveBufferMs() {
         return getPlayerTweaksData().isBufferOnStreamsDisabled() ? SHORT_LIVE_BUFFER_MS : LIVE_BUFFER_MS;
     }
 
@@ -780,31 +986,31 @@ public class VideoStateController extends BasePlayerController {
                 getPlayer() != null && getPlayer().getPositionMs() < getPlayer().getDurationMs();
     }
 
-    private boolean seekToActualLivePosition() {
-        if (getPlayer() != null && isBehindActualLive()) {
-            getPlayer().setPositionMs(getPlayer().getDurationMs() - getLiveBuffer());
-            mIsRestoreActualLive = true;
+    private boolean trySeekToLiveEdge() {
+        if (getPlayer() != null && isBehindLiveEdge()) {
+            getPlayer().setPositionMs(getPlayer().getDurationMs() - getLiveBufferMs());
+            mRestoreLiveEdge = getPlayerTweaksData().isLiveEdgeEnabled();
             return true;
         } else {
             return false;
         }
     }
 
-    private boolean isRestoreActualLive() {
-        return mIsRestoreActualLive != null && mIsRestoreActualLive && isBehindActualLive();
+    private boolean shouldRestoreLiveEdge() {
+        return mRestoreLiveEdge != null && mRestoreLiveEdge && isBehindLiveEdge();
     }
 
-    private void setRestoreActualLive() {
-        if (mIsRestoreActualLive == null) {
-            mIsRestoreActualLive = isInsideActualLive();
+    private void initRestoreLiveEdge() {
+        if (mRestoreLiveEdge == null) {
+            mRestoreLiveEdge = getPlayerTweaksData().isLiveEdgeEnabled() && isNearLiveEdge();
         }
     }
 
-    private boolean isBehindActualLive() {
-        return getVideo() != null && getPlayer() != null && getVideo().isLive && (getPlayer().getDurationMs() - getPlayer().getPositionMs() > getLiveThreshold());
+    private boolean isBehindLiveEdge() {
+        return getVideo() != null && getPlayer() != null && getVideo().isLive && (getPlayer().getDurationMs() - getPlayer().getPositionMs() > getLiveThresholdMs());
     }
 
-    private boolean isInsideActualLive() {
-        return getVideo() != null && getPlayer() != null && getVideo().isLive && (getPlayer().getDurationMs() - getPlayer().getPositionMs() < Math.max(RESTORE_LIVE_BUFFER_MS, getLiveThreshold()));
+    private boolean isNearLiveEdge() {
+        return getVideo() != null && getPlayer() != null && getVideo().isLive && (getPlayer().getDurationMs() - getPlayer().getPositionMs() < Math.max(NEAR_LIVE_EDGE_MS, getLiveThresholdMs()));
     }
 }

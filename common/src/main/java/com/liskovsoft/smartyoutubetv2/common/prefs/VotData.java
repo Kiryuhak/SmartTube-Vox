@@ -18,7 +18,9 @@ public class VotData extends SharedPreferencesBase {
     private static final String TRANSLATION_VOLUME_PERCENT = "translation_volume_percent";
     private static final String AUTO_TRANSLATE = "auto_translate_enabled";
     private static final String AUTO_ACTIVATE_READY_TRANSLATION = "auto_activate_ready_translation";
+    private static final String PAUSE_WHILE_PREPARING_TRANSLATION = "pause_while_preparing_translation";
     private static final String TARGET_LANGUAGE = "target_language";
+    private static final String SOURCE_LANGUAGE = "source_language";
     private static final String PREFER_YOUTUBE_AUTO_DUB = "prefer_youtube_auto_dub";
     private static final String AUTH_STATE = "yandex_auth_state";
     private static final String VOX_PROXY_ENABLED = "vox_proxy_enabled";
@@ -27,6 +29,16 @@ public class VotData extends SharedPreferencesBase {
     private static final String VOX_PROXY_PORT = "vox_proxy_port";
     private static final String VOX_PROXY_USERNAME = "vox_proxy_username";
     private static final String VOX_PROXY_PASSWORD = "vox_proxy_password";
+    private static final String AUTO_VOLUME_ENABLED = "auto_volume_enabled";
+    private static final String SMART_DUCKING_ENABLED = "smart_ducking_enabled";
+    private static final String SYNC_VOLUME_ENABLED = "sync_volume_enabled";
+    private static final String AUDIO_BOOSTER_ENABLED = "audio_booster_enabled";
+    private static final String AUDIO_BOOSTER_PERCENT = "audio_booster_percent";
+    private static final String AUTO_SUBTITLES_ENABLED = "auto_subtitles_enabled";
+    private static final String SUBTITLE_SMART_LAYOUT_ENABLED = "subtitle_smart_layout_enabled";
+    private static final String SUBTITLE_HIGHLIGHT_WORDS_ENABLED = "subtitle_highlight_words_enabled";
+    private static final String PREFERRED_SUBTITLE_LANGUAGE = "preferred_subtitle_language";
+    private static final String DONT_TRANSLATE_LANGUAGES = "dont_translate_languages";
     private static final int DEFAULT_ORIGINAL_VOLUME_PERCENT = 5;
     private static final int DEFAULT_TRANSLATION_VOLUME_PERCENT = 100;
 
@@ -58,16 +70,240 @@ public class VotData extends SharedPreferencesBase {
         REJECTED
     }
 
+    private static final Object PORTABLE_TX_LOCK = new Object();
+    private static final Object SNAPSHOT_ABSENT = new Object();
+
+    public interface BatchCommitter {
+        boolean commit(android.content.SharedPreferences.Editor editor);
+    }
+
+    public static final class PortableApplyOutcome {
+        public enum Status {
+            COMPLETE,
+            NO_MUTATION,
+            ROLLED_BACK,
+            RECOVERY_REQUIRED
+        }
+
+        private final Status mStatus;
+        private final int mAppliedCount;
+        private final boolean mRollbackAttempted;
+        private final boolean mRollbackVerified;
+        private final String mErrorCode;
+
+        public PortableApplyOutcome(Status status, int appliedCount, boolean rollbackAttempted,
+                                    boolean rollbackVerified, String errorCode) {
+            mStatus = status;
+            mAppliedCount = appliedCount;
+            mRollbackAttempted = rollbackAttempted;
+            mRollbackVerified = rollbackVerified;
+            mErrorCode = errorCode;
+        }
+
+        public Status getStatus() {
+            return mStatus;
+        }
+
+        public int getAppliedCount() {
+            return mAppliedCount;
+        }
+
+        public boolean isRollbackAttempted() {
+            return mRollbackAttempted;
+        }
+
+        public boolean isRollbackVerified() {
+            return mRollbackVerified;
+        }
+
+        public String getErrorCode() {
+            return mErrorCode;
+        }
+
+        public boolean isComplete() {
+            return mStatus == Status.COMPLETE;
+        }
+
+        public boolean isRecoveryRequired() {
+            return mStatus == Status.RECOVERY_REQUIRED;
+        }
+    }
+
+    public static final class PortableSnapshot {
+        private final java.util.Map<String, Object> mValues;
+
+        private PortableSnapshot(java.util.Map<String, Object> values) {
+            mValues = java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(values));
+        }
+
+        public java.util.Map<String, String> toNonSecretManifestFlags() {
+            java.util.Map<String, String> flags = new java.util.LinkedHashMap<>();
+            for (java.util.Map.Entry<String, Object> entry : mValues.entrySet()) {
+                flags.put(entry.getKey(), entry.getValue() == SNAPSHOT_ABSENT ? "ABSENT" : "PRESENT");
+            }
+            return java.util.Collections.unmodifiableMap(flags);
+        }
+
+        private static boolean isSensitiveNonPortableKey(String key) {
+            if (key == null) {
+                return true;
+            }
+            String lower = key.toLowerCase(java.util.Locale.US);
+            return OAUTH_TOKEN.equals(key)
+                    || OAUTH_EXPIRES_AT.equals(key)
+                    || AUTH_STATE.equals(key)
+                    || VOX_PROXY_ENABLED.equals(key)
+                    || VOX_PROXY_TYPE.equals(key)
+                    || VOX_PROXY_HOST.equals(key)
+                    || VOX_PROXY_PORT.equals(key)
+                    || VOX_PROXY_USERNAME.equals(key)
+                    || VOX_PROXY_PASSWORD.equals(key)
+                    || "yandex_refresh_token".equals(key)
+                    || "sid".equalsIgnoreCase(key)
+                    || lower.contains("token")
+                    || lower.contains("password")
+                    || lower.contains("secret");
+        }
+
+        public org.json.JSONObject toPortableJournalJson() {
+            org.json.JSONObject root = new org.json.JSONObject();
+            java.util.TreeSet<String> sortedKeys = new java.util.TreeSet<>(PORTABLE_BACKUP_KEYS);
+            for (String key : sortedKeys) {
+                if (!PORTABLE_BACKUP_KEYS.contains(key) || isSensitiveNonPortableKey(key)) {
+                    throw new IllegalStateException("Non-portable or sensitive key rejected: " + key);
+                }
+                Object val = mValues.get(key);
+                try {
+                    org.json.JSONObject entry = new org.json.JSONObject();
+                    if (val == null || val == SNAPSHOT_ABSENT) {
+                        entry.put("present", false);
+                    } else if (PORTABLE_STRING_KEYS.contains(key)) {
+                        if (!(val instanceof String)) {
+                            throw new IllegalStateException("Expected String for " + key);
+                        }
+                        entry.put("present", true);
+                        entry.put("type", "STRING");
+                        entry.put("value", (String) val);
+                    } else if (PORTABLE_INT_KEYS.contains(key)) {
+                        Integer exact = toExactInt(val);
+                        if (exact == null) {
+                            throw new IllegalStateException("Expected Integer for " + key);
+                        }
+                        entry.put("present", true);
+                        entry.put("type", "INT");
+                        entry.put("value", exact);
+                    } else if (PORTABLE_BOOLEAN_KEYS.contains(key)) {
+                        if (!(val instanceof Boolean)) {
+                            throw new IllegalStateException("Expected Boolean for " + key);
+                        }
+                        entry.put("present", true);
+                        entry.put("type", "BOOL");
+                        entry.put("value", (Boolean) val);
+                    } else {
+                        throw new IllegalStateException("Unmapped portable key: " + key);
+                    }
+                    root.put(key, entry);
+                } catch (org.json.JSONException e) {
+                    throw new IllegalStateException("Failed serializing portable journal snapshot", e);
+                }
+            }
+            return root;
+        }
+
+        public static PortableSnapshot fromPortableJournalJson(org.json.JSONObject obj) {
+            if (obj == null || obj.length() == 0) {
+                return null;
+            }
+            java.util.Map<String, Object> restored = new java.util.LinkedHashMap<>();
+            java.util.Iterator<String> keys = obj.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (key == null || !PORTABLE_BACKUP_KEYS.contains(key) || isSensitiveNonPortableKey(key)) {
+                    return null;
+                }
+                Object rawEntry = obj.opt(key);
+                if (!(rawEntry instanceof org.json.JSONObject)) {
+                    return null;
+                }
+                org.json.JSONObject entry = (org.json.JSONObject) rawEntry;
+                Object rawPresent = entry.opt("present");
+                if (!(rawPresent instanceof Boolean)) {
+                    return null;
+                }
+                boolean present = (Boolean) rawPresent;
+                if (!present) {
+                    if (entry.has("type") || entry.has("value") || entry.length() != 1) {
+                        return null;
+                    }
+                    restored.put(key, SNAPSHOT_ABSENT);
+                } else {
+                    Object rawType = entry.opt("type");
+                    if (!(rawType instanceof String)) {
+                        return null;
+                    }
+                    String type = (String) rawType;
+                    if (!entry.has("value") || entry.isNull("value") || entry.length() != 3) {
+                        return null;
+                    }
+                    Object val = entry.opt("value");
+                    if ("STRING".equals(type)) {
+                        if (!PORTABLE_STRING_KEYS.contains(key) || !(val instanceof String)) {
+                            return null;
+                        }
+                        if (((String) val).length() > MAX_PORTABLE_STRING_LENGTH) {
+                            return null;
+                        }
+                        restored.put(key, val);
+                    } else if ("INT".equals(type)) {
+                        if (!PORTABLE_INT_KEYS.contains(key) || !(val instanceof Number) || (val instanceof Boolean)) {
+                            return null;
+                        }
+                        Integer exact = toExactInt(val);
+                        if (exact == null) {
+                            return null;
+                        }
+                        restored.put(key, exact);
+                    } else if ("BOOL".equals(type)) {
+                        if (!PORTABLE_BOOLEAN_KEYS.contains(key) || !(val instanceof Boolean)) {
+                            return null;
+                        }
+                        restored.put(key, val);
+                    } else {
+                        return null;
+                    }
+                }
+            }
+            return new PortableSnapshot(restored);
+        }
+    }
+
     @SuppressLint("StaticFieldLeak")
     private static VotData sInstance;
     private final Context mContext;
+    private final android.content.SharedPreferences mVotPrefs;
     private final com.liskovsoft.smartyoutubetv2.common.oauth.YandexOAuthTokenStore mTokenStore;
+    private volatile BatchCommitter mBatchCommitter = android.content.SharedPreferences.Editor::commit;
+    private volatile PortableApplyOutcome mLastPortableApplyOutcome;
 
     private VotData(Context context) {
         super(context.getApplicationContext(), PREFS_NAME);
         mContext = context.getApplicationContext();
+        mVotPrefs = mContext != null ? mContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) : null;
         mTokenStore = com.liskovsoft.smartyoutubetv2.common.oauth.YandexOAuthTokenStore.instance(context.getApplicationContext());
         mTokenStore.migrateFromLegacyPrefs(this);
+    }
+
+    @androidx.annotation.VisibleForTesting
+    public void setBatchCommitterForTesting(BatchCommitter committer) {
+        mBatchCommitter = committer != null ? committer : android.content.SharedPreferences.Editor::commit;
+    }
+
+    public PortableApplyOutcome getLastPortableApplyOutcome() {
+        return mLastPortableApplyOutcome;
+    }
+
+    private android.content.SharedPreferences getPortableSharedPreferences() {
+        return mVotPrefs;
     }
 
     public static VotData instance(Context context) {
@@ -193,6 +429,23 @@ public class VotData extends SharedPreferencesBase {
         putBoolean(LIVELY_VOICE, enabled);
     }
 
+    public static final String VOICE_ID_STANDARD = "standard";
+    public static final String VOICE_ID_LIVE = "live";
+    private static final String SELECTED_VOICE_ID = "selected_voice_actor_id";
+
+    public String getSelectedVoiceId() {
+        String id = getString(SELECTED_VOICE_ID, null);
+        if (id != null) {
+            return id;
+        }
+        return isLivelyVoiceEnabled() ? VOICE_ID_LIVE : VOICE_ID_STANDARD;
+    }
+
+    public void setSelectedVoiceId(String voiceId) {
+        putString(SELECTED_VOICE_ID, voiceId);
+        setLivelyVoiceEnabled(VOICE_ID_LIVE.equals(voiceId));
+    }
+
     public boolean isOnboardingShown() {
         return getBoolean(PREF_ONBOARDING_SHOWN, false);
     }
@@ -227,12 +480,93 @@ public class VotData extends SharedPreferencesBase {
         putInt(TRANSLATION_VOLUME_PERCENT, clampPercent(percent));
     }
 
+    public boolean isAutoVolumeEnabled() {
+        return getBoolean(AUTO_VOLUME_ENABLED, true);
+    }
+
+    public void setAutoVolumeEnabled(boolean enabled) {
+        putBoolean(AUTO_VOLUME_ENABLED, enabled);
+    }
+
+    public boolean isSmartDuckingEnabled() {
+        return getBoolean(SMART_DUCKING_ENABLED, true);
+    }
+
+    public void setSmartDuckingEnabled(boolean enabled) {
+        putBoolean(SMART_DUCKING_ENABLED, enabled);
+    }
+
+    public boolean isSyncVolumeEnabled() {
+        return getBoolean(SYNC_VOLUME_ENABLED, false);
+    }
+
+    public void setSyncVolumeEnabled(boolean enabled) {
+        putBoolean(SYNC_VOLUME_ENABLED, enabled);
+    }
+
+    public boolean isAudioBoosterEnabled() {
+        return getBoolean(AUDIO_BOOSTER_ENABLED, false);
+    }
+
+    public void setAudioBoosterEnabled(boolean enabled) {
+        putBoolean(AUDIO_BOOSTER_ENABLED, enabled);
+    }
+
+    public int getAudioBoosterPercent() {
+        int percent = getInt(AUDIO_BOOSTER_PERCENT, 100);
+        return Math.max(100, Math.min(300, percent));
+    }
+
+    public void setAudioBoosterPercent(int percent) {
+        putInt(AUDIO_BOOSTER_PERCENT, Math.max(100, Math.min(300, percent)));
+    }
+
     public boolean isAutoTranslateEnabled() {
         return getBoolean(AUTO_TRANSLATE, false);
     }
 
     public void setAutoTranslateEnabled(boolean enabled) {
         putBoolean(AUTO_TRANSLATE, enabled);
+    }
+
+    public boolean isAutoSubtitlesEnabled() {
+        return getBoolean(AUTO_SUBTITLES_ENABLED, false);
+    }
+
+    public void setAutoSubtitlesEnabled(boolean enabled) {
+        putBoolean(AUTO_SUBTITLES_ENABLED, enabled);
+    }
+
+    public boolean isSubtitleSmartLayoutEnabled() {
+        return getBoolean(SUBTITLE_SMART_LAYOUT_ENABLED, true);
+    }
+
+    public void setSubtitleSmartLayoutEnabled(boolean enabled) {
+        putBoolean(SUBTITLE_SMART_LAYOUT_ENABLED, enabled);
+    }
+
+    public boolean isSubtitleHighlightWordsEnabled() {
+        return getBoolean(SUBTITLE_HIGHLIGHT_WORDS_ENABLED, false);
+    }
+
+    public void setSubtitleHighlightWordsEnabled(boolean enabled) {
+        putBoolean(SUBTITLE_HIGHLIGHT_WORDS_ENABLED, enabled);
+    }
+
+    public String getPreferredSubtitleLanguage() {
+        return getString(PREFERRED_SUBTITLE_LANGUAGE, "auto");
+    }
+
+    public void setPreferredSubtitleLanguage(String language) {
+        putString(PREFERRED_SUBTITLE_LANGUAGE, language != null ? language : "auto");
+    }
+
+    public String getDontTranslateLanguagesRaw() {
+        return getString(DONT_TRANSLATE_LANGUAGES, "ru");
+    }
+
+    public void setDontTranslateLanguagesRaw(String languages) {
+        putString(DONT_TRANSLATE_LANGUAGES, languages != null ? languages : "ru");
     }
 
     /**
@@ -245,6 +579,14 @@ public class VotData extends SharedPreferencesBase {
 
     public void setAutoActivateReadyTranslation(boolean enabled) {
         putBoolean(AUTO_ACTIVATE_READY_TRANSLATION, enabled);
+    }
+
+    public boolean isPauseWhilePreparingTranslation() {
+        return getBoolean(PAUSE_WHILE_PREPARING_TRANSLATION, false);
+    }
+
+    public void setPauseWhilePreparingTranslation(boolean enabled) {
+        putBoolean(PAUSE_WHILE_PREPARING_TRANSLATION, enabled);
     }
 
     /**
@@ -268,6 +610,20 @@ public class VotData extends SharedPreferencesBase {
         putString(TARGET_LANGUAGE, language != null ? language.trim().toLowerCase(java.util.Locale.US) : "");
     }
 
+    /**
+     * Original (source) language override for VOT. Defaults to "auto".
+     */
+    public String getSourceLanguage() {
+        String saved = getString(SOURCE_LANGUAGE, null);
+        String normalized = com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.normalizeToRequestLang(saved);
+        return normalized != null ? normalized : com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.LANG_AUTO;
+    }
+
+    public void setSourceLanguage(String language) {
+        String normalized = com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.normalizeToRequestLang(language);
+        putString(SOURCE_LANGUAGE, normalized != null ? normalized : com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.LANG_AUTO);
+    }
+
     public boolean isPreferYoutubeAutoDub() {
         return getBoolean(PREFER_YOUTUBE_AUTO_DUB, false);
     }
@@ -277,11 +633,15 @@ public class VotData extends SharedPreferencesBase {
     }
 
     public float getOriginalVolumeMultiplier() {
-        return getOriginalVolumePercent() / 100f;
+        return com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioTaper.toPerceptualOriginalVolumeMultiplier(getOriginalVolumePercent());
+    }
+
+    public float getSmartDuckingStrength01() {
+        return Math.max(0f, Math.min(1f, 1.0f - getOriginalVolumeMultiplier()));
     }
 
     public float getTranslationVolumeMultiplier() {
-        return getTranslationVolumePercent() / 100f;
+        return com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioTaper.toPerceptualTranslationVolumeMultiplier(getTranslationVolumePercent());
     }
 
     public boolean isVoxProxyEnabled() {
@@ -499,5 +859,528 @@ public class VotData extends SharedPreferencesBase {
 
     private static int clampPercent(int percent) {
         return Math.max(0, Math.min(100, percent));
+    }
+
+    /**
+     * Explicit allowlist of portable, non-secret VOT preferences safe for export/import (#118).
+     * Excludes OAuth tokens, auth state, proxy credentials/hosts, voice IDs, and per-video caches.
+     */
+    public static final java.util.Set<String> PORTABLE_BACKUP_KEYS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    SOURCE_LANGUAGE,
+                    TARGET_LANGUAGE,
+                    AUTO_TRANSLATE,
+                    AUTO_ACTIVATE_READY_TRANSLATION,
+                    PAUSE_WHILE_PREPARING_TRANSLATION,
+                    PREFER_YOUTUBE_AUTO_DUB,
+                    LIVELY_VOICE,
+                    ORIGINAL_VOLUME_PERCENT,
+                    TRANSLATION_VOLUME_PERCENT,
+                    AUTO_VOLUME_ENABLED,
+                    SMART_DUCKING_ENABLED,
+                    SYNC_VOLUME_ENABLED,
+                    AUDIO_BOOSTER_ENABLED,
+                    AUDIO_BOOSTER_PERCENT,
+                    AUTO_SUBTITLES_ENABLED,
+                    SUBTITLE_SMART_LAYOUT_ENABLED,
+                    SUBTITLE_HIGHLIGHT_WORDS_ENABLED,
+                    PREFERRED_SUBTITLE_LANGUAGE,
+                    DONT_TRANSLATE_LANGUAGES
+            ))
+    );
+
+    public java.util.Map<String, Object> exportPortablePreferences() {
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        android.content.SharedPreferences sp = getPortableSharedPreferences();
+        java.util.Map<String, ?> all = sp != null ? sp.getAll() : null;
+        if (all == null) {
+            return out;
+        }
+        for (String key : PORTABLE_BACKUP_KEYS) {
+            if (all.containsKey(key) && all.get(key) != null) {
+                out.put(key, all.get(key));
+            }
+        }
+        return out;
+    }
+
+    public static final int PORTABLE_BACKUP_SCHEMA_VERSION = 1;
+    private static final int MAX_PORTABLE_STRING_LENGTH = 256;
+    public static final int MAX_PORTABLE_JSON_LENGTH = 65536;
+
+    private static final java.util.Set<String> PORTABLE_STRING_KEYS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    SOURCE_LANGUAGE,
+                    TARGET_LANGUAGE,
+                    PREFERRED_SUBTITLE_LANGUAGE,
+                    DONT_TRANSLATE_LANGUAGES
+            ))
+    );
+
+    private static final java.util.Set<String> PORTABLE_INT_KEYS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    ORIGINAL_VOLUME_PERCENT,
+                    TRANSLATION_VOLUME_PERCENT,
+                    AUDIO_BOOSTER_PERCENT
+            ))
+    );
+
+    private static final java.util.Set<String> PORTABLE_BOOLEAN_KEYS = java.util.Collections.unmodifiableSet(
+            new java.util.HashSet<>(java.util.Arrays.asList(
+                    AUTO_TRANSLATE,
+                    AUTO_ACTIVATE_READY_TRANSLATION,
+                    PAUSE_WHILE_PREPARING_TRANSLATION,
+                    PREFER_YOUTUBE_AUTO_DUB,
+                    LIVELY_VOICE,
+                    AUTO_VOLUME_ENABLED,
+                    SMART_DUCKING_ENABLED,
+                    SYNC_VOLUME_ENABLED,
+                    AUDIO_BOOSTER_ENABLED,
+                    AUTO_SUBTITLES_ENABLED,
+                    SUBTITLE_SMART_LAYOUT_ENABLED,
+                    SUBTITLE_HIGHLIGHT_WORDS_ENABLED
+            ))
+    );
+
+    public static final class PortableImportResult {
+        private final boolean mValid;
+        private final int mAppliedCount;
+        private final String mErrorCode;
+        private final java.util.Map<String, Object> mValidatedPreferences;
+
+        private PortableImportResult(boolean valid, int appliedCount, String errorCode,
+                                     java.util.Map<String, Object> validatedPreferences) {
+            mValid = valid;
+            mAppliedCount = appliedCount;
+            mErrorCode = errorCode;
+            mValidatedPreferences = validatedPreferences != null
+                    ? java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(validatedPreferences))
+                    : java.util.Collections.<String, Object>emptyMap();
+        }
+
+        public static PortableImportResult valid(java.util.Map<String, Object> validatedPreferences) {
+            int count = validatedPreferences != null ? validatedPreferences.size() : 0;
+            return new PortableImportResult(true, count, null, validatedPreferences);
+        }
+
+        public static PortableImportResult invalid(String errorCode) {
+            return new PortableImportResult(false, 0, errorCode, null);
+        }
+
+        public boolean isValid() {
+            return mValid;
+        }
+
+        public int getAppliedCount() {
+            return mAppliedCount;
+        }
+
+        public String getErrorCode() {
+            return mErrorCode;
+        }
+
+        public java.util.Map<String, Object> getValidatedPreferences() {
+            return mValidatedPreferences;
+        }
+    }
+
+    public static Integer toExactInt(Object val) {
+        if (val instanceof Integer) {
+            return (Integer) val;
+        }
+        if (val instanceof Byte || val instanceof Short) {
+            return ((Number) val).intValue();
+        }
+        if (val instanceof Long) {
+            long l = (Long) val;
+            if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
+                return null;
+            }
+            return (int) l;
+        }
+        if (val instanceof Float || val instanceof Double) {
+            double d = ((Number) val).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)
+                    || d != Math.floor(d)
+                    || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                return null;
+            }
+            return (int) d;
+        }
+        return null;
+    }
+
+    public static PortableImportResult parseAndValidatePortablePreferencesJson(String json) {
+        if (json == null || json.length() > MAX_PORTABLE_JSON_LENGTH) {
+            return PortableImportResult.invalid("null_or_oversize");
+        }
+        if (json.getBytes(java.nio.charset.Charset.forName("UTF-8")).length > MAX_PORTABLE_JSON_LENGTH) {
+            return PortableImportResult.invalid("oversize_utf8");
+        }
+        String trimmed = json.trim();
+        if (trimmed.isEmpty()) {
+            return PortableImportResult.invalid("empty_json");
+        }
+        try {
+            org.json.JSONTokener tokener = new org.json.JSONTokener(trimmed);
+            Object rootObj = tokener.nextValue();
+            if (!(rootObj instanceof org.json.JSONObject) || tokener.nextClean() != 0) {
+                return PortableImportResult.invalid("malformed_json");
+            }
+            org.json.JSONObject root = (org.json.JSONObject) rootObj;
+            if (!root.has("schemaVersion")) {
+                return PortableImportResult.invalid("missing_schema_version");
+            }
+            Integer version = toExactInt(root.opt("schemaVersion"));
+            if (version == null || version != PORTABLE_BACKUP_SCHEMA_VERSION) {
+                return PortableImportResult.invalid("unsupported_schema_version");
+            }
+            Object rawPrefs = root.opt("preferences");
+            if (!(rawPrefs instanceof org.json.JSONObject)) {
+                return PortableImportResult.invalid("missing_preferences_object");
+            }
+            org.json.JSONObject prefsObj = (org.json.JSONObject) rawPrefs;
+            java.util.Map<String, Object> validated = new java.util.LinkedHashMap<>();
+            java.util.Iterator<String> keys = prefsObj.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (key == null || !PORTABLE_BACKUP_KEYS.contains(key)) {
+                    // Forward-compatible: unknown keys are allowed and skipped without error
+                    continue;
+                }
+                Object val = prefsObj.opt(key);
+                if (val == null || val == org.json.JSONObject.NULL) {
+                    return PortableImportResult.invalid("null_known_preference:" + key);
+                }
+                if (PORTABLE_STRING_KEYS.contains(key)) {
+                    if (!(val instanceof String)) {
+                        return PortableImportResult.invalid("invalid_string_type:" + key);
+                    }
+                    if (((String) val).length() > MAX_PORTABLE_STRING_LENGTH) {
+                        return PortableImportResult.invalid("string_too_long:" + key);
+                    }
+                    validated.put(key, val);
+                } else if (PORTABLE_INT_KEYS.contains(key)) {
+                    Integer exact = toExactInt(val);
+                    if (exact == null) {
+                        return PortableImportResult.invalid("invalid_integer_value:" + key);
+                    }
+                    validated.put(key, exact);
+                } else if (PORTABLE_BOOLEAN_KEYS.contains(key)) {
+                    if (!(val instanceof Boolean)) {
+                        return PortableImportResult.invalid("invalid_boolean_type:" + key);
+                    }
+                    validated.put(key, val);
+                } else {
+                    return PortableImportResult.invalid("unmapped_portable_key:" + key);
+                }
+            }
+            return PortableImportResult.valid(validated);
+        } catch (org.json.JSONException e) {
+            return PortableImportResult.invalid("malformed_json");
+        }
+    }
+
+    private static String normalizeAndValidatePortableMap(java.util.Map<String, ?> imported,
+                                                        java.util.Map<String, Object> outStaged) {
+        if (imported == null || imported.isEmpty()) {
+            return null;
+        }
+        for (java.util.Map.Entry<String, ?> entry : imported.entrySet()) {
+            String key = entry.getKey();
+            Object val = entry.getValue();
+            if (key == null || !PORTABLE_BACKUP_KEYS.contains(key)) {
+                continue;
+            }
+            if (val == null || val == org.json.JSONObject.NULL) {
+                return "null_known_preference:" + key;
+            }
+            if (PORTABLE_STRING_KEYS.contains(key)) {
+                if (!(val instanceof String)) {
+                    return "invalid_string_type:" + key;
+                }
+                String s = (String) val;
+                if (s.length() > MAX_PORTABLE_STRING_LENGTH) {
+                    return "string_too_long:" + key;
+                }
+                if (SOURCE_LANGUAGE.equals(key)) {
+                    String normalized = com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.normalizeToRequestLang(s);
+                    outStaged.put(key, normalized != null ? normalized : com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.LANG_AUTO);
+                } else if (TARGET_LANGUAGE.equals(key)) {
+                    outStaged.put(key, s.trim().toLowerCase(java.util.Locale.US));
+                } else {
+                    outStaged.put(key, s);
+                }
+            } else if (PORTABLE_INT_KEYS.contains(key)) {
+                Integer exact = toExactInt(val);
+                if (exact == null) {
+                    return "invalid_integer_value:" + key;
+                }
+                if (AUDIO_BOOSTER_PERCENT.equals(key)) {
+                    outStaged.put(key, Math.max(100, Math.min(300, exact)));
+                } else {
+                    outStaged.put(key, clampPercent(exact));
+                }
+            } else if (PORTABLE_BOOLEAN_KEYS.contains(key)) {
+                if (!(val instanceof Boolean)) {
+                    return "invalid_boolean_type:" + key;
+                }
+                outStaged.put(key, val);
+            } else {
+                return "unmapped_portable_key:" + key;
+            }
+        }
+        return null;
+    }
+
+    private static PortableSnapshot captureSnapshotLocked(android.content.SharedPreferences prefs,
+                                                          java.util.Collection<String> keys) {
+        java.util.Map<String, Object> snap = new java.util.LinkedHashMap<>();
+        java.util.Map<String, ?> all = prefs.getAll();
+        for (String key : keys) {
+            if (!prefs.contains(key) || all == null || !all.containsKey(key) || all.get(key) == null) {
+                snap.put(key, SNAPSHOT_ABSENT);
+            } else {
+                snap.put(key, all.get(key));
+            }
+        }
+        return new PortableSnapshot(snap);
+    }
+
+    private static void writeTypedEntry(android.content.SharedPreferences.Editor editor, String key, Object val) {
+        if (val == SNAPSHOT_ABSENT || val == null) {
+            editor.remove(key);
+        } else if (val instanceof Boolean) {
+            editor.putBoolean(key, (Boolean) val);
+        } else if (val instanceof Integer) {
+            editor.putInt(key, (Integer) val);
+        } else if (val instanceof String) {
+            editor.putString(key, (String) val);
+        } else if (val instanceof Long) {
+            editor.putLong(key, (Long) val);
+        } else if (val instanceof Float) {
+            editor.putFloat(key, (Float) val);
+        }
+    }
+
+    private static boolean verifySnapshotStateLocked(android.content.SharedPreferences prefs,
+                                                     PortableSnapshot snapshot) {
+        java.util.Map<String, ?> all = prefs.getAll();
+        for (java.util.Map.Entry<String, Object> entry : snapshot.mValues.entrySet()) {
+            String key = entry.getKey();
+            Object expected = entry.getValue();
+            if (expected == SNAPSHOT_ABSENT) {
+                if (prefs.contains(key)) {
+                    return false;
+                }
+            } else {
+                if (!prefs.contains(key) || all == null) {
+                    return false;
+                }
+                Object actual = all.get(key);
+                if (!expected.equals(actual)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public PortableSnapshot capturePortableSnapshot() {
+        synchronized (PORTABLE_TX_LOCK) {
+            android.content.SharedPreferences prefs = getPortableSharedPreferences();
+            if (prefs == null) {
+                return new PortableSnapshot(java.util.Collections.<String, Object>emptyMap());
+            }
+            return captureSnapshotLocked(prefs, PORTABLE_BACKUP_KEYS);
+        }
+    }
+
+    public boolean restorePortableSnapshot(PortableSnapshot snapshot) {
+        if (snapshot == null) {
+            return false;
+        }
+        synchronized (PORTABLE_TX_LOCK) {
+            android.content.SharedPreferences prefs = getPortableSharedPreferences();
+            if (prefs == null) {
+                return false;
+            }
+            if (snapshot.mValues.isEmpty()) {
+                return true;
+            }
+            android.content.SharedPreferences.Editor rollbackEditor = prefs.edit();
+            for (java.util.Map.Entry<String, Object> entry : snapshot.mValues.entrySet()) {
+                writeTypedEntry(rollbackEditor, entry.getKey(), entry.getValue());
+            }
+            boolean committed = false;
+            try {
+                committed = mBatchCommitter.commit(rollbackEditor);
+            } catch (Exception ignored) {
+                committed = false;
+            }
+            return committed && verifySnapshotStateLocked(prefs, snapshot);
+        }
+    }
+
+    public boolean verifyPortableSnapshot(PortableSnapshot snapshot) {
+        if (snapshot == null) {
+            return false;
+        }
+        synchronized (PORTABLE_TX_LOCK) {
+            android.content.SharedPreferences prefs = getPortableSharedPreferences();
+            if (prefs == null) {
+                return false;
+            }
+            if (snapshot.mValues.isEmpty()) {
+                return true;
+            }
+            return verifySnapshotStateLocked(prefs, snapshot);
+        }
+    }
+
+    public PortableApplyOutcome applyPortablePreferencesTransactional(java.util.Map<String, ?> imported) {
+        synchronized (PORTABLE_TX_LOCK) {
+            java.util.Map<String, Object> staged = new java.util.LinkedHashMap<>();
+            String validationError = normalizeAndValidatePortableMap(imported, staged);
+            if (validationError != null) {
+                PortableApplyOutcome outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.NO_MUTATION, 0, false, false, validationError);
+                mLastPortableApplyOutcome = outcome;
+                return outcome;
+            }
+            if (staged.isEmpty()) {
+                PortableApplyOutcome outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.COMPLETE, 0, false, false, null);
+                mLastPortableApplyOutcome = outcome;
+                return outcome;
+            }
+            android.content.SharedPreferences prefs = getPortableSharedPreferences();
+            if (prefs == null) {
+                PortableApplyOutcome outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.NO_MUTATION, 0, false, false, "missing_shared_prefs");
+                mLastPortableApplyOutcome = outcome;
+                return outcome;
+            }
+
+            PortableSnapshot priorSnapshot = captureSnapshotLocked(prefs, staged.keySet());
+
+            android.content.SharedPreferences.Editor editor = prefs.edit();
+            for (java.util.Map.Entry<String, Object> entry : staged.entrySet()) {
+                writeTypedEntry(editor, entry.getKey(), entry.getValue());
+            }
+
+            boolean committed = false;
+            boolean commitThrew = false;
+            try {
+                committed = mBatchCommitter.commit(editor);
+            } catch (Exception t) {
+                commitThrew = true;
+            }
+
+            if (committed) {
+                PortableApplyOutcome outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.COMPLETE, staged.size(), false, false, null);
+                mLastPortableApplyOutcome = outcome;
+                return outcome;
+            }
+
+            android.content.SharedPreferences.Editor rollbackEditor = prefs.edit();
+            for (java.util.Map.Entry<String, Object> entry : priorSnapshot.mValues.entrySet()) {
+                writeTypedEntry(rollbackEditor, entry.getKey(), entry.getValue());
+            }
+            boolean rollbackCommitted = false;
+            try {
+                rollbackCommitted = mBatchCommitter.commit(rollbackEditor);
+            } catch (Exception ignored) {
+                rollbackCommitted = false;
+            }
+            boolean rollbackVerified = rollbackCommitted && verifySnapshotStateLocked(prefs, priorSnapshot);
+            String errCode = commitThrew ? "BATCH_COMMIT_EXCEPTION" : "BATCH_COMMIT_FAILED";
+            PortableApplyOutcome outcome;
+            if (rollbackVerified) {
+                outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.ROLLED_BACK, 0, true, true, errCode);
+            } else {
+                outcome = new PortableApplyOutcome(
+                        PortableApplyOutcome.Status.RECOVERY_REQUIRED, 0, true, false,
+                        "PORTABLE_ROLLBACK_FAILED");
+            }
+            mLastPortableApplyOutcome = outcome;
+            return outcome;
+        }
+    }
+
+    public int applyValidatedPortablePreferences(PortableImportResult result) {
+        if (result == null || !result.isValid()) {
+            mLastPortableApplyOutcome = new PortableApplyOutcome(
+                    PortableApplyOutcome.Status.NO_MUTATION, 0, false, false,
+                    result != null ? result.getErrorCode() : "null_import_result");
+            return -1;
+        }
+        PortableApplyOutcome outcome = applyPortablePreferencesTransactional(result.getValidatedPreferences());
+        return outcome.isComplete() ? outcome.getAppliedCount() : -1;
+    }
+
+    private static java.util.Map<String, Object> filterAndNormalizeValidPortableMap(java.util.Map<String, ?> imported) {
+        java.util.Map<String, Object> filtered = new java.util.LinkedHashMap<>();
+        if (imported == null || imported.isEmpty()) {
+            return filtered;
+        }
+        for (java.util.Map.Entry<String, ?> entry : imported.entrySet()) {
+            String key = entry.getKey();
+            Object val = entry.getValue();
+            if (key == null || val == null || !PORTABLE_BACKUP_KEYS.contains(key)) {
+                continue;
+            }
+            if (PORTABLE_STRING_KEYS.contains(key)) {
+                if (!(val instanceof String) || ((String) val).length() > MAX_PORTABLE_STRING_LENGTH) {
+                    continue;
+                }
+                filtered.put(key, val);
+            } else if (PORTABLE_INT_KEYS.contains(key)) {
+                Integer exact = toExactInt(val);
+                if (exact == null) {
+                    continue;
+                }
+                filtered.put(key, exact);
+            } else if (PORTABLE_BOOLEAN_KEYS.contains(key)) {
+                if (!(val instanceof Boolean)) {
+                    continue;
+                }
+                filtered.put(key, val);
+            }
+        }
+        return filtered;
+    }
+
+    public int importPortablePreferences(java.util.Map<String, ?> imported) {
+        java.util.Map<String, Object> filtered = filterAndNormalizeValidPortableMap(imported);
+        PortableApplyOutcome outcome = applyPortablePreferencesTransactional(filtered);
+        return outcome.isComplete() ? outcome.getAppliedCount() : -1;
+    }
+
+    public String exportPortablePreferencesJson() {
+        org.json.JSONObject root = new org.json.JSONObject();
+        try {
+            root.put("schemaVersion", PORTABLE_BACKUP_SCHEMA_VERSION);
+            org.json.JSONObject prefs = new org.json.JSONObject();
+            for (java.util.Map.Entry<String, Object> entry : exportPortablePreferences().entrySet()) {
+                prefs.put(entry.getKey(), entry.getValue());
+            }
+            root.put("preferences", prefs);
+            return root.toString(2);
+        } catch (org.json.JSONException e) {
+            return "{}";
+        }
+    }
+
+    public int importPortablePreferencesJson(String json) {
+        PortableImportResult parsed = parseAndValidatePortablePreferencesJson(json);
+        if (!parsed.isValid()) {
+            mLastPortableApplyOutcome = new PortableApplyOutcome(
+                    PortableApplyOutcome.Status.NO_MUTATION, 0, false, false, parsed.getErrorCode());
+            return -1;
+        }
+        return applyValidatedPortablePreferences(parsed);
     }
 }

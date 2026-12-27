@@ -149,6 +149,26 @@ public abstract class MediaTrack {
         sVP9Weight = prefer ? AVC_WEIGHT : VP9_WEIGHT;
     }
 
+    public static void updateCodecWeights(String preferredCodec) {
+        if ("vp9".equalsIgnoreCase(preferredCodec)) {
+            sVP9Weight = 35;
+            sAVCWeight = 25;
+            sAV1Weight = 15;
+        } else if ("av1".equalsIgnoreCase(preferredCodec)) {
+            sAV1Weight = 35;
+            sVP9Weight = 25;
+            sAVCWeight = 15;
+        } else if ("avc".equalsIgnoreCase(preferredCodec)) {
+            sAVCWeight = 35;
+            sVP9Weight = 25;
+            sAV1Weight = 15;
+        } else {
+            sVP9Weight = VP9_WEIGHT;
+            sAVCWeight = AVC_WEIGHT;
+            sAV1Weight = AV1_WEIGHT;
+        }
+    }
+
     public static boolean preferByCodec(MediaTrack prevTrack, MediaTrack nextTrack) {
         return getCodecWeight(prevTrack) - getCodecWeight(nextTrack) > 0;
     }
@@ -162,7 +182,13 @@ public abstract class MediaTrack {
         boolean isDrcPrev = TrackSelectorUtil.isDrc(prevTrack.format);
         boolean isDrcNext = TrackSelectorUtil.isDrc(nextTrack.format);
         boolean preferByDrc = (isDrcOrigin == isDrcNext) || (isDrcPrev == isDrcNext);
-        return preferByDrc;
+
+        boolean isVbOrigin = TrackSelectorUtil.isVb(origin.format);
+        boolean isVbPrev = TrackSelectorUtil.isVb(prevTrack.format);
+        boolean isVbNext = TrackSelectorUtil.isVb(nextTrack.format);
+        boolean preferByVb = (isVbOrigin == isVbNext) || (isVbPrev == isVbNext);
+
+        return preferByDrc && preferByVb;
     }
 
     public boolean isVP9Codec() {

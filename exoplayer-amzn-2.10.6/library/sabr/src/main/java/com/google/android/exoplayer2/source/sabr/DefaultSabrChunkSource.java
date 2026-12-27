@@ -26,9 +26,11 @@ import com.google.android.exoplayer2.source.sabr.manifest.AdaptationSet;
 import com.google.android.exoplayer2.source.sabr.manifest.RangedUri;
 import com.google.android.exoplayer2.source.sabr.manifest.Representation;
 import com.google.android.exoplayer2.source.sabr.manifest.SabrManifest;
+import com.google.android.exoplayer2.source.sabr.protos.videostreaming.MediaHeader;
 import com.google.android.exoplayer2.source.sabr.parser.adapter.SabrFragmentedMp4Adapter;
 import com.google.android.exoplayer2.source.sabr.parser.adapter.SabrMatroskaAdapter;
 import com.google.android.exoplayer2.source.sabr.parser.SabrStream;
+import com.google.android.exoplayer2.source.sabr.parser.exceptions.SabrPropagationError;
 import com.google.android.exoplayer2.source.sabr.parser.models.AudioSelector;
 import com.google.android.exoplayer2.source.sabr.parser.models.CaptionSelector;
 import com.google.android.exoplayer2.source.sabr.parser.models.FormatSelector;
@@ -45,6 +47,7 @@ import com.google.android.exoplayer2.util.Log;
 import com.google.android.exoplayer2.util.MimeTypes;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -121,9 +124,21 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     private boolean missingLastSegment;
     private long liveEdgeTimeUs;
 
+    private static final int MAX_EMPTY_INIT_ATTEMPTS = 3;
+    private static final long MAX_BACKOFF_WAIT_MS = 10_000L;
+
+    private int emptyInitAttempts = 0;
+    private long backoffDeadlineMs = 0;
+
     @Nullable private final SabrStream sabrStream;
     private final Map<String, String> sabrHeaders;
     private int nexChunkIdx = -1;
+    private long pendingSeekTimeUs = C.TIME_UNSET;
+    private final Map<Integer, MediaHeader> recordedSegmentHeaders = new HashMap<>();
+    private long trackEndUs = C.TIME_UNSET;
+    @Nullable private String trackEndFormatId;
+    private int trackEndAnswers;
+    private static final int END_ANSWERS = 2;
 
     /**
      * @param manifestLoaderErrorThrower Throws errors affecting loading of manifests.
@@ -204,6 +219,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         try {
             manifest = newManifest;
             periodIndex = newPeriodIndex;
+            emptyInitAttempts = 0;
+            backoffDeadlineMs = 0;
+            fatalError = null;
             long periodDurationUs = manifest.getPeriodDurationUs(periodIndex);
             List<Representation> representations = getRepresentations();
             for (int i = 0; i < representationHolders.length; i++) {
@@ -220,6 +238,23 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     public void updateTrackSelection(TrackSelection trackSelection) {
         this.trackSelection = trackSelection;
         this.formatSelector = createFormatSelector(trackType, trackSelection);
+    }
+
+    @Nullable
+    SabrStream getSabrStream() {
+        return sabrStream;
+    }
+
+    int getEmptyInitAttempts() {
+        return emptyInitAttempts;
+    }
+
+    long getBackoffDeadlineMs() {
+        return backoffDeadlineMs;
+    }
+
+    TrackSelection getTrackSelection() {
+        return trackSelection;
     }
 
     @Override
@@ -274,6 +309,16 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     public void getNextChunk(long playbackPositionUs, long loadPositionUs, List<? extends MediaChunk> queue, ChunkHolder out) {
         if (fatalError != null) {
             return;
+        }
+
+        if (backoffDeadlineMs > 0) {
+            long remainingMs = backoffDeadlineMs - SystemClock.elapsedRealtime();
+            if (remainingMs > 0) {
+                // Server requested backoff pacing: defer request without sending HTTP
+                return;
+            } else {
+                backoffDeadlineMs = 0;
+            }
         }
 
         long bufferedDurationUs = loadPositionUs - playbackPositionUs;
@@ -354,6 +399,11 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         long periodDurationUs = representationHolder.periodDurationUs;
         boolean periodEnded = periodDurationUs != C.TIME_UNSET;
 
+        if (queue.isEmpty()) {
+            trackEndUs = C.TIME_UNSET;
+            trackEndAnswers = 0;
+        }
+
         // FIX: fire ending event on a video end
         // Tolerance needed: on some (usually short/sponsor at end) videos, real segment duration falls a fraction
         // of a second short of periodDurationUs, so a strict ">=" never fires and getNextChunk() loops forever
@@ -362,6 +412,12 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             // DASH does — comparing loadPositionUs directly against periodDurationUs is the
             // SABR equivalent. Without this, getNextChunk() keeps firing "next chunk" requests
             // past the real end of the video forever, and the player never reaches STATE_ENDED.
+            out.endOfStream = true;
+            return;
+        }
+
+        if (periodEnded && trackEndUs != C.TIME_UNSET && trackEndFormatId != null
+                && trackEndFormatId.equals(trackSelection.getSelectedFormat().id)) {
             out.endOfStream = true;
             return;
         }
@@ -418,6 +474,22 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         //}
 
         long seekTimeUs = queue.isEmpty() ? loadPositionUs : C.TIME_UNSET;
+        if (sabrStream != null) {
+            if (seekTimeUs != C.TIME_UNSET) {
+                pendingSeekTimeUs = seekTimeUs;
+            } else if (pendingSeekTimeUs != C.TIME_UNSET) {
+                FormatId formatId = formatSelector.getSelectedFormatId();
+                if (sabrStream.hasSegmentStartTime(formatId != null ? formatId.getItag() : -1)) {
+                    pendingSeekTimeUs = C.TIME_UNSET; // the seek landed
+                } else {
+                    // FIX: the seek chunk failed (e.g. retried on an alternate media network) before
+                    // any segment arrived. The stream time is reset to 0 at this point, so without the
+                    // seek target the server would send segments from the start of the video.
+                    Log.w(TAG, "Retrying the seek to " + C.usToMs(pendingSeekTimeUs) + "ms");
+                    seekTimeUs = pendingSeekTimeUs;
+                }
+            }
+        }
         out.chunk =
                 newMediaChunk(
                         representationHolder,
@@ -437,30 +509,139 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         if (chunk instanceof InitializationChunk) {
             InitializationChunk initializationChunk = (InitializationChunk) chunk;
             int trackIndex = trackSelection.indexOf(initializationChunk.trackFormat);
-            RepresentationHolder representationHolder = representationHolders[trackIndex];
-            // The null check avoids overwriting an index obtained from the manifest with one obtained
-            // from the stream. If the manifest defines an index then the stream shouldn't, but in cases
-            // where it does we should ignore it.
-            //if (representationHolder.segmentIndex == null) {
-            //    SeekMap seekMap = representationHolder.extractorWrapper.getSeekMap();
-            //    if (seekMap != null) {
-            //        representationHolders[trackIndex] =
-            //                representationHolder.copyWithNewSegmentIndex(
-            //                        new SabrWrappingSegmentIndex(
-            //                                (ChunkIndex) seekMap,
-            //                                representationHolder.representation.presentationTimeOffsetUs));
-            //    }
-            //}
+            RepresentationHolder representationHolder = trackIndex >= 0 && trackIndex < representationHolders.length
+                    ? representationHolders[trackIndex] : null;
+
+            if (representationHolder != null && representationHolder.extractorWrapper != null
+                    && representationHolder.extractorWrapper.getSampleFormats() == null) {
+                emptyInitAttempts++;
+                int backoffMs = sabrStream != null ? sabrStream.getBackoffTimeMs() : 0;
+                if (backoffMs > 0) {
+                    backoffDeadlineMs = SystemClock.elapsedRealtime() + Math.min(backoffMs, MAX_BACKOFF_WAIT_MS);
+                }
+
+                if (emptyInitAttempts >= MAX_EMPTY_INIT_ATTEMPTS) {
+                    Log.e(TAG, "SABR initialization failed to obtain sample formats after " + emptyInitAttempts + " attempts. Halting spin loop.");
+                    fatalError = new IOException("SABR initialization failed to obtain sample formats after " + emptyInitAttempts + " attempts");
+                }
+            } else if (representationHolder != null && representationHolder.extractorWrapper != null
+                    && representationHolder.extractorWrapper.getSampleFormats() != null) {
+                emptyInitAttempts = 0;
+                backoffDeadlineMs = 0;
+            }
+            if (sabrStream != null && chunk.dataSpec != null && chunk.dataSpec.uri != null) {
+                SabrInitParts.put(chunk.dataSpec.uri.toString(), sabrStream.getInitResponseParts());
+            }
         }
         if (playerTrackEmsgHandler != null) {
             playerTrackEmsgHandler.onChunkLoadCompleted(chunk);
         }
+        recordSegmentStart(chunk);
+        maybeEndTrack(chunk);
+    }
+
+    private void recordSegmentStart(Chunk chunk) {
+        SabrStream stream = this.sabrStream;
+        if (!(chunk instanceof MediaChunk) || chunk instanceof SingleSampleMediaChunk
+                || stream == null || chunk.trackFormat.id == null || chunk.dataSpec == null || chunk.dataSpec.uri == null) {
+            return;
+        }
+        int trackIndex = trackSelection.indexOf(chunk.trackFormat);
+        int iTag;
+        try {
+            iTag = Integer.parseInt(chunk.trackFormat.id);
+        } catch (NumberFormatException e) {
+            return;
+        }
+        MediaHeader header = stream.getResponseFirstHeader(iTag);
+        if (trackIndex < 0 || header == null || header == recordedSegmentHeaders.get(iTag)) {
+            return;
+        }
+        recordedSegmentHeaders.put(iTag, header);
+        long startMs = header.hasStartMs() ? header.getStartMs() : -1;
+        if (startMs < 0) {
+            return;
+        }
+        long offsetMs = representationHolders[trackIndex].representation.presentationTimeOffsetUs / 1_000;
+        SabrSegmentTimes.put(chunk.dataSpec.uri.toString(), startMs - offsetMs);
+    }
+
+    private void maybeEndTrack(Chunk chunk) {
+        SabrStream stream = this.sabrStream;
+        if (stream == null || manifest.dynamic || !(chunk instanceof MediaChunk)
+                || chunk instanceof SingleSampleMediaChunk || chunk.trackFormat.id == null) {
+            return;
+        }
+        int trackIndex = trackSelection.indexOf(chunk.trackFormat);
+        int iTag;
+        try {
+            iTag = Integer.parseInt(chunk.trackFormat.id);
+        } catch (NumberFormatException e) {
+            return;
+        }
+        if (trackIndex >= 0 && isLastSegmentReceived(stream, iTag)) {
+            RepresentationHolder holder = representationHolders[trackIndex];
+            if (holder.periodDurationUs != C.TIME_UNSET) {
+                MediaHeader initialized = stream.getInitializedFormat(iTag);
+                long endMs = initialized != null && initialized.hasStartMs()
+                        ? initialized.getStartMs() + Math.max(0L, initialized.getDurationMs()) : -1;
+                if (endMs >= 0) {
+                    trackEndUs = endMs * 1_000L - holder.representation.presentationTimeOffsetUs;
+                    trackEndFormatId = chunk.trackFormat.id;
+                    trackEndAnswers = 0;
+                    return;
+                }
+            }
+        }
+        if (trackIndex < 0 || stream.getResponseFirstHeader(iTag) != null) {
+            trackEndAnswers = 0;
+            return;
+        }
+        RepresentationHolder holder = representationHolders[trackIndex];
+        long periodDurationUs = holder.periodDurationUs;
+        MediaHeader initialized = stream.getInitializedFormat(iTag);
+        if (periodDurationUs == C.TIME_UNSET || initialized == null || !initialized.hasStartMs()) {
+            return;
+        }
+        long endUs = (initialized.getStartMs() + Math.max(0L, initialized.getDurationMs())) * 1_000L
+                - holder.representation.presentationTimeOffsetUs;
+        long segmentUs = 5_000_000L;
+        if (periodDurationUs - endUs > segmentUs) {
+            trackEndAnswers = 0;
+            return;
+        }
+        if (++trackEndAnswers < END_ANSWERS) {
+            return;
+        }
+        trackEndUs = endUs;
+        trackEndFormatId = chunk.trackFormat.id;
+    }
+
+    private boolean isLastSegmentReceived(SabrStream stream, int iTag) {
+        if (manifest.dynamic) {
+            return false;
+        }
+        long endSegmentNumber = stream.getEndSegmentNumber(iTag);
+        MediaHeader initialized = stream.getInitializedFormat(iTag);
+        long lastSequenceNumber = initialized != null && initialized.hasSequenceNumber()
+                ? initialized.getSequenceNumber() : -1;
+        return endSegmentNumber > 0 && lastSequenceNumber >= endSegmentNumber;
     }
 
     @Override
     public boolean onChunkLoadError(Chunk chunk, boolean cancelable, Exception e, long blacklistDurationMs) {
         Uri uri = chunk != null && chunk.dataSpec != null ? chunk.dataSpec.uri : null;
         Log.e(TAG, SabrLogUtil.buildChunkLoadErrorMessage(uri != null ? uri.getHost() : null, e));
+
+        // A reload request is not a transport failure. Handing it back as "handled" would
+        // retry the very same request at full speed. Let it fall through to the
+        // LoadErrorHandlingPolicy, which stashes the token and fails the load.
+        Throwable cause = e.getCause();
+        if (cause instanceof SabrPropagationError) {
+            Log.e(TAG, "SABR control signal, letting the error policy decide: " + cause.getMessage());
+            return false;
+        }
+
         if (!cancelable) {
             return false;
         }
@@ -498,9 +679,23 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
     }
 
     private static boolean isEndpointConnectionFailure(Chunk chunk, Exception error) {
-        return chunk.bytesLoaded() == 0
-                && error instanceof IOException
-                && !(error instanceof InvalidResponseCodeException);
+        if (!(error instanceof IOException) || error instanceof InvalidResponseCodeException) {
+            return false;
+        }
+
+        // FIX: a media network that stalls in the middle of a response (read timeout) is as
+        // unusable as one that doesn't answer at all. Retrying the same network keeps stalling.
+        return chunk.bytesLoaded() == 0 || hasCause(error, SocketTimeoutException.class);
+    }
+
+    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (type.isInstance(cause)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private ArrayList<Representation> getRepresentations() {
@@ -570,6 +765,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         // MOD: add protobuf data
         //DataSpec dataSpec = new DataSpec(requestUri.resolveUri(baseUrl), requestUri.start,
         //        requestUri.length, representationHolder.representation.getCacheKey());
+        if (sabrStream != null) {
+            sabrStream.setInitRequest(false);
+        }
+
         DataSpec dataSpec = new DataSpec(
                 //Uri.parse(sabrStream.getRequestUrl()),
                 Uri.parse(manifest.getRequestUrl(trackType)),
@@ -583,6 +782,9 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
                 representationHolder.representation.getCacheKey(),
                 0,
                 sabrHeaders);
+        if (sabrStream != null) {
+            sabrStream.setInitRequest(true);
+        }
         Log.e(TAG, "Load init chunk: track=" + trackType + ", rn=" + manifest.getSabrRequestNumber());
         return new InitializationChunk(dataSource, dataSpec, trackFormat,
                 trackSelectionReason, trackSelectionData, representationHolder.extractorWrapper);
@@ -600,7 +802,11 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
             long seekTimeUs) {
         Representation representation = representationHolder.representation;
         if (representationHolder.extractorWrapper == null) {
-            DataSpec dataSpec = new DataSpec(
+            if (sabrStream != null) {
+            sabrStream.setInitRequest(false);
+        }
+
+        DataSpec dataSpec = new DataSpec(
                     Uri.parse(representation.baseUrl), DataSpec.HTTP_METHOD_GET, null,
                     0, 0, C.LENGTH_UNSET, representation.getCacheKey(), 0,
                     manifest.visitorCookie != null
@@ -644,6 +850,10 @@ public class DefaultSabrChunkSource implements SabrChunkSource {
         //RangedUri segmentUri = representationHolder.getSegmentUrl(firstSegmentNum);
         //String baseUrl = representation.baseUrl;
         //baseUrl = Utils.updateQuery(baseUrl, "rn", sabrStream.getIncSabrRequestNumber());
+
+        if (sabrStream != null) {
+            sabrStream.setInitRequest(false);
+        }
 
         DataSpec dataSpec = new DataSpec(
                 //Uri.parse(sabrStream.getRequestUrl()),

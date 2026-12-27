@@ -18,8 +18,12 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.base.BasePresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.dialogs.AppUpdatePresenter;
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxApkVariant;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxApkVariantResolver;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxPreferredVariant;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannel;
 import com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxUpdateChannelManager;
+import com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -52,6 +56,8 @@ public class AboutSettingsPresenter extends BasePresenter<Void> {
 
         appendUpdateChannelSelector(settingsPresenter);
 
+        appendAbiSelector(settingsPresenter);
+
         appendAutoUpdateSwitch(settingsPresenter);
 
         appendUpdateChangelogButton(settingsPresenter);
@@ -69,6 +75,7 @@ public class AboutSettingsPresenter extends BasePresenter<Void> {
         }
 
         settingsPresenter.showDialog(mainTitle);
+        maybeShowAbiMigrationNotice();
     }
 
     private void appendAboutDescription(AppDialogPresenter settingsPresenter) {
@@ -114,7 +121,13 @@ public class AboutSettingsPresenter extends BasePresenter<Void> {
     private void appendUpdateCheckButton(AppDialogPresenter settingsPresenter) {
         OptionItem updateCheckOption = UiOptionItem.from(
                 getContext().getString(R.string.check_for_updates),
-                option -> AppUpdatePresenter.instance(getContext()).start(true));
+                option -> {
+                    if (VoxOtaHudPresenter.hasMinimizedProgress()) {
+                        VoxOtaHudPresenter.restoreFromMiniHud(getContext());
+                    } else {
+                        AppUpdatePresenter.instance(getContext()).start(true);
+                    }
+                });
 
         settingsPresenter.appendSingleButton(updateCheckOption);
     }
@@ -249,6 +262,81 @@ public class AboutSettingsPresenter extends BasePresenter<Void> {
         ));
 
         settingsPresenter.appendRadioCategory(getContext().getString(R.string.vox_update_channel), channelOptions);
+    }
+
+    private void appendAbiSelector(AppDialogPresenter settingsPresenter) {
+        VoxUpdateChannelManager channelManager = VoxUpdateChannelManager.instance(getContext());
+        VoxPreferredVariant currentPref = channelManager.getPreferredApkVariant();
+        List<String> supportedAbis = VoxApkVariantResolver.resolveSupportedAbis();
+
+        List<OptionItem> abiOptions = new ArrayList<>();
+
+        abiOptions.add(UiOptionItem.from(
+                getContext().getString(R.string.vox_abi_auto_keep),
+                getContext().getString(R.string.vox_abi_auto_keep_desc),
+                optionItem -> channelManager.setPreferredApkVariant(VoxPreferredVariant.AUTO_KEEP),
+                currentPref == VoxPreferredVariant.AUTO_KEEP
+        ));
+
+        addAbiOption(abiOptions, channelManager, currentPref, supportedAbis,
+                VoxPreferredVariant.UNIVERSAL, R.string.vox_abi_universal);
+        addAbiOption(abiOptions, channelManager, currentPref, supportedAbis,
+                VoxPreferredVariant.ARM64_V8A, R.string.vox_abi_arm64);
+        addAbiOption(abiOptions, channelManager, currentPref, supportedAbis,
+                VoxPreferredVariant.ARMEABI_V7A, R.string.vox_abi_armeabi);
+        addAbiOption(abiOptions, channelManager, currentPref, supportedAbis,
+                VoxPreferredVariant.X86, R.string.vox_abi_x86);
+
+        settingsPresenter.appendRadioCategory(getContext().getString(R.string.vox_abi_selector_title), abiOptions);
+    }
+
+    private void addAbiOption(
+            List<OptionItem> options,
+            VoxUpdateChannelManager channelManager,
+            VoxPreferredVariant currentPref,
+            List<String> supportedAbis,
+            VoxPreferredVariant optionVariant,
+            int labelResId
+    ) {
+        boolean compatible = optionVariant.toApkVariant().isCompatibleWith(supportedAbis);
+        if (!compatible) {
+            return;
+        }
+        String label = getContext().getString(labelResId);
+        options.add(UiOptionItem.from(
+                label,
+                optionItem -> channelManager.setPreferredApkVariant(optionVariant),
+                currentPref == optionVariant
+        ));
+    }
+
+    private void maybeShowAbiMigrationNotice() {
+        VoxUpdateChannelManager channelManager = VoxUpdateChannelManager.instance(getContext());
+        if (!channelManager.shouldShowAbiMigrationNotice()) {
+            return;
+        }
+        VoxApkVariant deviceVariant = VoxApkVariantResolver.resolveDevicePrimaryVariant();
+        if (deviceVariant == null) {
+            return;
+        }
+        Context context = getContext();
+        if (!(context instanceof Activity) || !Utils.checkActivity((Activity) context)) {
+            return;
+        }
+        Activity activity = (Activity) context;
+        try {
+            new AlertDialog.Builder(activity, R.style.AppDialog)
+                    .setTitle(R.string.vox_abi_migration_title)
+                    .setMessage(activity.getString(R.string.vox_abi_migration_message, deviceVariant.getDisplayName()))
+                    .setPositiveButton(
+                            activity.getString(R.string.vox_abi_migration_switch_btn, deviceVariant.getDisplayName()),
+                            (dialog, which) -> channelManager.setPreferredApkVariant(VoxPreferredVariant.fromId(deviceVariant.getId()))
+                    )
+                    .setNegativeButton(R.string.vox_abi_migration_keep_btn, null)
+                    .show();
+            channelManager.setSeenAbiMigrationNotice(true);
+        } catch (Throwable ignored) {
+        }
     }
 
     private void showTestChannelConsentDialog(VoxUpdateChannelManager channelManager, AppDialogPresenter settingsPresenter) {

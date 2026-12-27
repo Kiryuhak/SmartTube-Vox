@@ -5,14 +5,15 @@ import com.liskovsoft.smartyoutubetv2.tv.R;
 
 import org.junit.Test;
 
-import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 public class OriginalUiResourceTest {
     @Test
     public void stvotUsesOriginalSmartTubeLayoutsAndKeepsTranslationAction() {
-        assertEquals("stvot", BuildConfig.FLAVOR);
+        assertTrue("Unexpected flavor: " + BuildConfig.FLAVOR,
+                "stvot".equals(BuildConfig.FLAVOR) || "stvotqa".equals(BuildConfig.FLAVOR));
         assertNotEquals(0, R.layout.lb_playback_transport_controls_row);
         assertNotEquals(0, R.layout.icon_header_item);
         assertNotEquals(0, R.layout.settings_card);

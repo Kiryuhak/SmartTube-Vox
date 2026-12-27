@@ -296,6 +296,10 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public long getBufferedPositionMs() {
+        return mExoPlayerController != null ? mExoPlayerController.getBufferedPositionMs() : 0L;
+    }
+
     public long getPositionMs() {
         return mExoPlayerController.getPositionMs();
     }
@@ -307,15 +311,7 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
 
     @Override
     public long getDurationMs() {
-        long durationMs = mExoPlayerController.getDurationMs();
-
-        long liveDurationMs = getVideo() != null ? getVideo().getLiveDurationMs() : 0;
-
-        if (durationMs > Video.MAX_LIVE_DURATION_MS && liveDurationMs != 0) {
-            durationMs = liveDurationMs;
-        }
-
-        return durationMs;
+        return mExoPlayerController.getDurationMs();
     }
 
     @Override
@@ -452,6 +448,16 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     }
 
     @Override
+    public void setVolumeBoosterSuppressed(boolean suppressed) {
+        if (mPlayerInitializer != null) {
+            mPlayerInitializer.setVolumeBoosterSuppressed(suppressed);
+        }
+        if (mExoPlayerController != null) {
+            mExoPlayerController.setVolumeBoosterSuppressed(suppressed);
+        }
+    }
+
+    @Override
     public float getVolume() {
         if (mExoPlayerController == null) {
             return 1f;
@@ -488,6 +494,16 @@ public class EmbedPlayerView extends PlayerView implements PlaybackView {
     @Override
     public void setVideoGravity(int gravity) {
         
+    }
+
+    @Override
+    public Throwable getUnthrownError() {
+        return mExoPlayerController.getUnthrownError();
+    }
+
+    @Override
+    public long getRenderedVideoFramesCount() {
+        return mExoPlayerController != null ? mExoPlayerController.getRenderedVideoFramesCount() : -1L;
     }
 
     @Override

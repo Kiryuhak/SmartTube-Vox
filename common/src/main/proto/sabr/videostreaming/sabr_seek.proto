@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package sabr.videostreaming;
+
+import "sabr/misc/common.proto";
+
+option java_multiple_files = true;
+// Adapted from VOX r203 library/sabr (Apache-2.0); java_package aligned to com.newtube.sabr.proto.videostreaming.
+option java_package = "com.newtube.sabr.proto.videostreaming";
+option optimize_for = LITE_RUNTIME;
+
+message SabrSeek {
+    optional int64 seek_media_time = 1;
+    optional int32 seek_media_timescale = 2;
+    optional sabr.misc.SeekSource seek_source = 3;
+}

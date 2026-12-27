@@ -17,6 +17,19 @@ public interface YandexVotAudioSourceProvider {
     @Nullable
     YandexVotAudioSource getAudioSource(@Nullable String videoId, @NonNull String videoUrl) throws Exception;
 
+    @NonNull
+    default YandexVotAudioSourceSelectionResult getAudioSourceResult(@Nullable String videoId, @NonNull String videoUrl) throws Exception {
+        YandexVotAudioSource source = getAudioSource(videoId, videoUrl);
+        if (source != null) {
+            return YandexVotAudioSourceSelectionResult.selected(source, 1, 1);
+        }
+        return YandexVotAudioSourceSelectionResult.rejected(
+                YandexVotAudioSourceSelectionReason.NO_AUDIO_CANDIDATE,
+                0,
+                0
+        );
+    }
+
     @Nullable
     YandexVotAudioStreamReader getStreamReader(@NonNull YandexVotAudioSource source) throws Exception;
 }

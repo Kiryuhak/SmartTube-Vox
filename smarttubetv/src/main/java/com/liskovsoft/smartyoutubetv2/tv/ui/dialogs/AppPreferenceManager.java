@@ -2,11 +2,12 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.dialogs;
 
 import android.content.Context;
 import android.text.TextUtils;
+
 import androidx.preference.DialogPreference;
 import androidx.preference.ListPreference;
 import androidx.preference.MultiSelectListPreference;
 import androidx.preference.Preference;
-import androidx.preference.SwitchPreference;
+import androidx.preference.CheckBoxPreference;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
@@ -115,12 +116,37 @@ public class AppPreferenceManager {
 
         if (category.options.size() == 1) {
             OptionItem item = category.options.get(0);
-            Preference preference = new Preference(mContext);
+            Preference preference = new Preference(mContext) {
+                @Override
+                public void onBindViewHolder(androidx.preference.PreferenceViewHolder holder) {
+                    super.onBindViewHolder(holder);
+                    CharSequence desc = item.getDescription();
+                    if (desc instanceof android.text.Spanned
+                            && ((android.text.Spanned) desc).getSpans(0, desc.length(), android.text.style.RelativeSizeSpan.class).length > 0) {
+                        android.view.View titleView = holder.findViewById(android.R.id.title);
+                        if (titleView instanceof android.widget.TextView) {
+                            android.util.TypedValue tv = new android.util.TypedValue();
+                            if (mContext.getTheme().resolveAttribute(android.R.attr.textColorPrimary, tv, true)) {
+                                if (tv.resourceId != 0) {
+                                    ((android.widget.TextView) titleView).setTextColor(
+                                            androidx.core.content.ContextCompat.getColor(mContext, tv.resourceId));
+                                } else {
+                                    ((android.widget.TextView) titleView).setTextColor(tv.data);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
             preference.setPersistent(false);
-            preference.setTitle(item.getTitle());
-            if (item.getDescription() != null) {
-                preference.setSummary(item.getDescription());
-            }
+            applyButtonPreferenceState(preference, item);
+            item.setUpdateListener(() -> {
+                if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                    applyButtonPreferenceState(preference, item);
+                } else {
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> applyButtonPreferenceState(preference, item));
+                }
+            });
             preference.setOnPreferenceClickListener(pref -> {
                 item.onSelect(true);
                 return true;
@@ -132,12 +158,21 @@ public class AppPreferenceManager {
         return result;
     }
 
+    private void applyButtonPreferenceState(Preference preference, OptionItem item) {
+        preference.setTitle(item.getTitle());
+        preference.setSummary(item.getDescription());
+        preference.setEnabled(item.isEnabled());
+        if (item.getIconResId() != 0) {
+            preference.setIcon(item.getIconResId());
+        }
+    }
+
     public Preference createSwitchPreference(OptionCategory category) {
         Preference result = null;
 
         if (category.options.size() == 1) {
             OptionItem item = category.options.get(0);
-            Preference preference = new SwitchPreference(mContext);
+            Preference preference = new CheckBoxPreference(mContext);
             preference.setPersistent(false);
             preference.setTitle(item.getTitle());
             preference.setDefaultValue(item.isSelected());

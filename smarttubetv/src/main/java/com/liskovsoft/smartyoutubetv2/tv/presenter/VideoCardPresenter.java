@@ -138,38 +138,31 @@ public class VideoCardPresenter extends LongClickPresenter {
         cardView.setContentText(video.getSecondTitle());
         // Count progress that very close to zero. E.g. when user closed video immediately.
         cardView.setProgress(video.percentWatched > 0 && video.percentWatched < 1 ? 1 : Math.round(video.percentWatched));
-        String qualityBadge = com.liskovsoft.smartyoutubetv2.common.vox.badge.VoxBadgeHelper.getQualityBadge(video);
-        VoxFeedQualityResolver resolver = VoxFeedQualityResolver.get(context);
-        if (qualityBadge != null && video.videoId != null) {
-            resolver.rememberBadge(video.videoId, qualityBadge,
-                    video.isLocal ? VoxFeedQualityResolver.Source.DOWNLOAD : VoxFeedQualityResolver.Source.FEED);
-        }
-        if (qualityBadge == null && !video.isLocal && video.videoId != null) {
-            qualityBadge = resolver.cached(video.videoId);
-        }
-        cardView.setQualityBadge(qualityBadge);
-        if (qualityBadge != null) {
-            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.debug(
-                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.PLAYER,
-                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.QUALITY_BADGE_BOUND,
-                    "Quality badge bound: " + qualityBadge
-            );
-        } else if (canResolveQuality(video)) {
-            QualityBinding binding = new QualityBinding(cardView, video.videoId, resolver);
-            cardView.addOnAttachStateChangeListener(binding);
-            mQualityBindings.put(viewHolder, binding);
-            binding.schedule();
+        boolean qualityBadgesEnabled = com.liskovsoft.smartyoutubetv2.common.prefs.MainUIData.instance(context).isQualityBadgesEnabled();
+        String qualityBadge = null;
+        if (qualityBadgesEnabled) {
+            qualityBadge = com.liskovsoft.smartyoutubetv2.common.vox.badge.VoxBadgeHelper.getQualityBadge(video);
+            VoxFeedQualityResolver resolver = VoxFeedQualityResolver.get(context);
+            if (qualityBadge != null && video.videoId != null) {
+                resolver.rememberBadge(video.videoId, qualityBadge,
+                        video.isLocal ? VoxFeedQualityResolver.Source.DOWNLOAD : VoxFeedQualityResolver.Source.FEED);
+            }
+            if (qualityBadge == null && !video.isLocal && video.videoId != null) {
+                qualityBadge = resolver.cached(video.videoId);
+            }
+            cardView.setQualityBadge(qualityBadge);
+            if (qualityBadge == null && canResolveQuality(video)) {
+                QualityBinding binding = new QualityBinding(cardView, video.videoId, resolver);
+                cardView.addOnAttachStateChangeListener(binding);
+                mQualityBindings.put(viewHolder, binding);
+                binding.schedule();
+            }
+        } else {
+            cardView.setQualityBadge(null);
         }
 
         String ageBadge = com.liskovsoft.smartyoutubetv2.common.vox.badge.VoxBadgeHelper.getAgeBadge(video);
         cardView.setAgeBadge(ageBadge);
-        if (ageBadge != null) {
-            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.debug(
-                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.PLAYER,
-                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.AGE_BADGE_BOUND,
-                    "Age badge bound: " + ageBadge
-            );
-        }
 
         boolean isLocal = video.isLocal;
         boolean isTranslated = video.isDownloadedTranslated();
@@ -207,19 +200,18 @@ public class VideoCardPresenter extends LongClickPresenter {
         Glide.with(context)
                 //.asBitmap() // disable animation (webp, gif)
                 .load(ClickbaitRemover.updateThumbnail(video, mThumbQuality))
-                //.placeholder(mDefaultCardImage)
+                .placeholder(R.drawable.card_placeholder)
                 .apply(ViewUtil.glideOptions())
                 // improve image compression on low end devices
                 .override(mWidth, mHeight)
                 // com.liskovsoft.smartyoutubetv2.tv.util.CacheGlideModule
                 // Cache makes app crashing on old android versions
                 .diskCacheStrategy(VERSION.SDK_INT > 21 ? DiskCacheStrategy.ALL : DiskCacheStrategy.NONE)
-                .listener(mErrorListener)
                 .error(
-                    // Updated thumbnail url not found
+                    // Updated thumbnail url not found, fallback to original cardImageUrl
                     Glide.with(context)
                         .load(video.cardImageUrl) // always working
-                        //.placeholder(mDefaultCardImage)
+                        .placeholder(R.drawable.card_placeholder)
                         .apply(ViewUtil.glideOptions())
                         .listener(mErrorListener)
                         .error(R.drawable.card_placeholder) // R.color.lb_grey
@@ -362,6 +354,7 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         @Override
         public boolean onResourceReady(Drawable resource, Object model, Target<Drawable> target, DataSource dataSource, boolean isFirstResource) {
+            com.liskovsoft.smartyoutubetv2.common.vox.image.VoxImageRetryPolicy.logSuccess("card_thumbnail");
             return false;
         }
     };
@@ -376,6 +369,7 @@ public class VideoCardPresenter extends LongClickPresenter {
 
         @Override
         public boolean onResourceReady(Bitmap resource, Object model, Target<Bitmap> target, DataSource dataSource, boolean isFirstResource) {
+            com.liskovsoft.smartyoutubetv2.common.vox.image.VoxImageRetryPolicy.logSuccess("card_bitmap");
             return false;
         }
     };

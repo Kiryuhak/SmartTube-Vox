@@ -102,75 +102,9 @@ object VoxDownloadDialogHelper {
 
     @JvmStatic
     fun showDownloadOptionsDialog(context: Context, video: Video) {
-        val presenter = AppDialogPresenter.instance(context)
-        val votData = VotData.instance(context)
-
-        var selectedQuality = VoxQualityPreference.QUALITY_720P
-        var selectedMode = VoxTranslationMode.STANDARD
-
-        // Категория качества видео
-        val qualityOptions = mutableListOf<OptionItem>()
-        val qualities = listOf(
-            VoxQualityPreference.QUALITY_AUTO,
-            VoxQualityPreference.QUALITY_1080P,
-            VoxQualityPreference.QUALITY_720P,
-            VoxQualityPreference.QUALITY_360P
-        )
-
-        for (q in qualities) {
-            qualityOptions.add(UiOptionItem.from(
-                q.label,
-                { opt -> if (opt.isSelected) selectedQuality = q },
-                q == selectedQuality
-            ))
+        VoxDownloadSelectionDialog.show(context, video) { quality, mode ->
+            startDownloadAndShowProgress(context, video, quality, mode)
         }
-
-        // Категория режима перевода
-        val transOptions = mutableListOf<OptionItem>()
-        transOptions.add(UiOptionItem.from(
-            "Без перевода",
-            { opt -> if (opt.isSelected) selectedMode = VoxTranslationMode.NONE },
-            selectedMode == VoxTranslationMode.NONE
-        ))
-        transOptions.add(UiOptionItem.from(
-            context.getString(R.string.vox_download_translation_standard),
-            { opt -> if (opt.isSelected) selectedMode = VoxTranslationMode.STANDARD },
-            selectedMode == VoxTranslationMode.STANDARD
-        ))
-
-        val hasAuth = votData.hasOAuthToken()
-        val livelyTitle = if (hasAuth) {
-            context.getString(R.string.vox_download_translation_lively)
-        } else {
-            "${context.getString(R.string.vox_download_translation_lively)} (${context.getString(R.string.vox_download_auth_required)})"
-        }
-
-        transOptions.add(UiOptionItem.from(
-            livelyTitle,
-            { opt ->
-                if (hasAuth) {
-                    if (opt.isSelected) selectedMode = VoxTranslationMode.LIVELY
-                } else {
-                    MessageHelpers.showMessage(context, R.string.vox_download_auth_required)
-                }
-            },
-            selectedMode == VoxTranslationMode.LIVELY
-        ))
-
-        val title = context.getString(R.string.vox_download_title)
-
-        presenter.appendRadioCategory(context.getString(R.string.vox_download_quality_category), qualityOptions)
-        presenter.appendRadioCategory(context.getString(R.string.vox_download_translation_category), transOptions)
-        presenter.appendSingleButton(
-            UiOptionItem.from(
-                context.getString(R.string.vox_download_start_button),
-                { _ ->
-                    presenter.closeDialog()
-                    startDownloadAndShowProgress(context, video, selectedQuality, selectedMode)
-                }
-            )
-        )
-        presenter.showDialog(title)
     }
 
     private fun startDownloadAndShowProgress(
@@ -425,12 +359,21 @@ object VoxDownloadDialogHelper {
             VoxDownloadErrorCode.AUTH_REQUIRED -> context.getString(R.string.vox_download_error_auth)
             VoxDownloadErrorCode.INSUFFICIENT_STORAGE -> context.getString(R.string.vox_download_error_storage)
             VoxDownloadErrorCode.STREAM_UNAVAILABLE -> context.getString(R.string.vox_download_error_stream)
+            VoxDownloadErrorCode.QUALITY_UNAVAILABLE -> context.getString(R.string.vox_download_error_quality)
             VoxDownloadErrorCode.TRANSLATION_UNAVAILABLE -> context.getString(R.string.vox_download_error_trans)
             VoxDownloadErrorCode.UNSUPPORTED_CODEC -> context.getString(R.string.vox_download_error_codec)
             VoxDownloadErrorCode.MEDIA_PARSE_ERROR -> context.getString(R.string.vox_download_error_parse)
             VoxDownloadErrorCode.NETWORK_ERROR -> context.getString(R.string.vox_download_error_network)
             VoxDownloadErrorCode.CANCELLED -> context.getString(R.string.vox_download_stage_cancelled)
-            else -> context.getString(R.string.vox_download_error_unknown)
+            VoxDownloadErrorCode.NO_FORMAT_2160P,
+            VoxDownloadErrorCode.CDN_CONNECT_TIMEOUT,
+            VoxDownloadErrorCode.CDN_READ_TIMEOUT,
+            VoxDownloadErrorCode.RANGE_MISMATCH,
+            VoxDownloadErrorCode.MANIFEST_EXPIRED,
+            VoxDownloadErrorCode.PARTIAL_FILE,
+            VoxDownloadErrorCode.HTTP_403,
+            VoxDownloadErrorCode.HTTP_429 -> VoxDownloadFailureClassifier.getUserMessage(code)
+            else -> VoxDownloadFailureClassifier.getUserMessage(code)
         }
     }
 }

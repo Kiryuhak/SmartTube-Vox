@@ -14,15 +14,36 @@ object VoxReleaseAssetSelector {
     private val IGNORED_EXTENSIONS = setOf(".wgt", ".txt", ".json", ".md", ".zip", ".tar.gz")
 
     /**
-     * Выбирает наиболее подходящий APK ассет для архитектуры устройства.
+     * Выбирает APK ассет для OTA-обновления.
+     *
+     * Строгое правило SmartTube VOX 9.1:
+     * Встроенный updater ВСЕГДА скачивает только UNIVERSAL APK.
+     * Никакого автоматического выбора armeabi-v7a / arm64-v8a / x86.
+     * Если universal APK отсутствует — возвращает null (ошибка OTA_UNIVERSAL_ASSET_NOT_FOUND).
      *
      * @param assets Список ассетов из релиза
-     * @param primaryAbi Архитектура устройства (из DeviceHelpers или Build.SUPPORTED_ABIS)
-     * @return Выбранный ассет или null, если подходящий APK не найден
+     * @param primaryAbi Архитектура устройства (игнорируется в VOX 9.1 для OTA)
+     * @return Выбранный universal ассет или null, если universal APK не найден
      */
     @JvmStatic
     @JvmOverloads
     fun selectAsset(assets: List<VoxReleaseAsset>, primaryAbi: String? = null): VoxReleaseAsset? {
+        val target = if (!primaryAbi.isNullOrBlank()) {
+            val parsed = VoxApkVariant.fromId(primaryAbi)
+            if (parsed != VoxApkVariant.UNKNOWN) parsed else VoxApkVariant.UNIVERSAL
+        } else {
+            VoxApkVariant.UNIVERSAL
+        }
+        val supported = if (!primaryAbi.isNullOrBlank()) listOf(primaryAbi) else emptyList()
+        return selectAsset(assets, target, supported)
+    }
+
+    @JvmStatic
+    fun selectAsset(
+        assets: List<VoxReleaseAsset>,
+        targetVariant: VoxApkVariant,
+        supportedAbis: List<String> = emptyList()
+    ): VoxReleaseAsset? {
         val apkAssets = assets.filter { asset ->
             val lower = asset.name.lowercase()
             lower.endsWith(".apk") && IGNORED_EXTENSIONS.none { lower.endsWith(it) && !lower.endsWith(".apk") }
@@ -30,34 +51,36 @@ object VoxReleaseAssetSelector {
 
         if (apkAssets.isEmpty()) return null
 
-        val abi = primaryAbi?.lowercase() ?: ""
-
-        val preferredKey = when {
-            abi.contains("arm64") -> "arm64-v8a"
-            abi.contains("armeabi") || abi.contains("armv7") || abi.contains("arm") -> "armeabi-v7a"
-            abi.contains("x86_64") -> "x86_64"
-            abi.contains("x86") -> "x86"
-            else -> null
+        fun hasVoxTag(name: String): Boolean {
+            val lower = name.lowercase()
+            return lower.contains("_vot_") || lower.contains("_vox_") || lower.contains("-vot") || lower.contains("-vox")
         }
 
-        // 1. Точное совпадение по ABI
-        if (preferredKey != null) {
-            val matched = apkAssets.firstOrNull { it.name.lowercase().contains(preferredKey) }
-            if (matched != null) return matched
+        val compatibleAssets = apkAssets.filter { asset ->
+            val variant = VoxApkVariant.fromAssetName(asset.name, asset.abi)
+            variant != VoxApkVariant.UNKNOWN && variant.isCompatibleWith(supportedAbis)
+        }
 
-            // Для arm64 поддерживается совместимый запуск armeabi-v7a
-            if (preferredKey == "arm64-v8a") {
-                val armv7 = apkAssets.firstOrNull { it.name.lowercase().contains("armeabi-v7a") }
-                if (armv7 != null) return armv7
+        val candidates = if (compatibleAssets.isNotEmpty()) compatibleAssets else apkAssets
+
+        if (targetVariant != VoxApkVariant.UNKNOWN && targetVariant.isCompatibleWith(supportedAbis)) {
+            val exactMatches = candidates.filter {
+                VoxApkVariant.fromAssetName(it.name, it.abi) == targetVariant
+            }
+            if (exactMatches.isNotEmpty()) {
+                return exactMatches.maxByOrNull { if (hasVoxTag(it.name)) 1 else 0 }
             }
         }
 
-        // 2. Резервный universal APK
-        val universal = apkAssets.firstOrNull { it.name.lowercase().contains("universal") }
-        if (universal != null) return universal
+        // Safe fallback: universal APK only (never switch automatically to another split ABI)
+        val universalApks = candidates.filter {
+            VoxApkVariant.fromAssetName(it.name, it.abi) == VoxApkVariant.UNIVERSAL
+        }
+        if (universalApks.isNotEmpty()) {
+            return universalApks.maxByOrNull { if (hasVoxTag(it.name)) 1 else 0 }
+        }
 
-        // 3. Любой доступный APK
-        return apkAssets.firstOrNull()
+        return null
     }
 
     /**

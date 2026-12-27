@@ -12,6 +12,13 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.liskovsoft.smartyoutubetv2.common.vot.TranslationAudioPlayer;
+import com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAdaptiveVolumeController;
+import com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioBooster;
+import com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioLevelProcessor;
+import com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxAudioProxyFallback;
+import com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxAudioSyncDecision;
+import com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxAudioSyncPolicy;
+import com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxSyncActionType;
 
 import java.util.Objects;
 
@@ -39,11 +46,22 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         void setPlaybackSpeed(float speed);
         void seekTo(long positionMs);
         long getPositionMs();
+        default long getBufferedPositionMs() { return getPositionMs(); }
+        default boolean isBuffering() { return false; }
         void pause();
         void resume();
         void release();
         boolean isReady();
         boolean isPlaying();
+        default @Nullable VoxAudioLevelProcessor getAudioLevelProcessor() { return null; }
+        default @Nullable VoxAudioBooster getAudioBooster() { return null; }
+        default void configureBooster(boolean enabled, int boostPercent) {
+            VoxAudioBooster booster = getAudioBooster();
+            if (booster != null) {
+                booster.setEnabled(enabled);
+                booster.setBoostPercent(boostPercent);
+            }
+        }
     }
 
     public interface AudioDuckingBridge {
@@ -52,9 +70,24 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         float getTranslationVolume();
         long getCurrentVideoPositionMs();
         boolean isMainVideoPlaying();
+        default boolean isMainVideoBuffering() { return false; }
+        default long getVideoDurationMs() { return Long.MAX_VALUE; }
+        default float getMainPlaybackSpeed() { return 1.0f; }
+        default String getProxyWorkerHost() { return VoxAudioProxyFallback.DEFAULT_PROXY_WORKER_HOST; }
         default long determineInitialPlaybackPosition() {
             return getCurrentVideoPositionMs();
         }
+        default void setOriginalVideoVolume(float volume01) {}
+        default float getOriginalVideoVolume() { return 1.0f; }
+        default boolean isOriginalVideoMuted() { return false; }
+        default void setOriginalVideoMuted(boolean muted) {}
+        default boolean isAudioBoosterEnabled() { return false; }
+        default int getAudioBoosterPercent() { return 100; }
+        default boolean isAutoVolumeEnabled() { return true; }
+        default boolean isSmartDuckingEnabled() { return true; }
+        default boolean isSyncVolumeEnabled() { return false; }
+        default float getOriginalVolumeMultiplier() { return 0.15f; }
+        @Nullable default Float getDuckingStrength01() { return null; }
     }
 
     public interface PlaybackStateListener {
@@ -62,6 +95,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         void onPlaybackPaused(long generationId);
         void onPlaybackStopped(long generationId);
         void onPlaybackError(long generationId, @NonNull String category);
+        default void onRouteFallbackAttempted(long generationId, @NonNull String fallbackUrl) {}
     }
 
     public interface AudioPlayerFactory {
@@ -71,6 +105,8 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
 
     private final AudioPlayerFactory playerFactory;
     private final AudioDuckingBridge duckingBridge;
+    private final VoxAudioSyncPolicy syncPolicy;
+    private final VoxAdaptiveVolumeController adaptiveVolumeController;
     @Nullable private PlaybackStateListener stateListener;
 
     private final Object lock = new Object();
@@ -79,14 +115,98 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
     private boolean isPrepared = false;
     private boolean isPlaying = false;
     private boolean isDucked = false;
+    private boolean isMainBuffering = false;
+    private float currentPlaybackSpeed = 1.0f;
     private long lastSyncSeekTimestamp = 0;
+    @Nullable private VoxAudioProxyFallback.BoundedRouteTracker routeTracker;
+    @Nullable private String currentSourceUrl;
 
     public YandexVotPlaybackAdapter(
             @NonNull AudioPlayerFactory playerFactory,
             @NonNull AudioDuckingBridge duckingBridge
     ) {
+        this(playerFactory, duckingBridge, new VoxAudioSyncPolicy(
+                VoxAudioSyncPolicy.DEFAULT_TOLERANCE_MS,
+                SYNC_THRESHOLD_MS,
+                SYNC_SEEK_COOLDOWN_MS
+        ), null);
+    }
+
+    public YandexVotPlaybackAdapter(
+            @NonNull AudioPlayerFactory playerFactory,
+            @NonNull AudioDuckingBridge duckingBridge,
+            @NonNull VoxAudioSyncPolicy syncPolicy
+    ) {
+        this(playerFactory, duckingBridge, syncPolicy, null);
+    }
+
+    public YandexVotPlaybackAdapter(
+            @NonNull AudioPlayerFactory playerFactory,
+            @NonNull final AudioDuckingBridge duckingBridge,
+            @NonNull VoxAudioSyncPolicy syncPolicy,
+            @Nullable VoxAdaptiveVolumeController adaptiveVolumeController
+    ) {
         this.playerFactory = Objects.requireNonNull(playerFactory, "playerFactory cannot be null");
         this.duckingBridge = Objects.requireNonNull(duckingBridge, "duckingBridge cannot be null");
+        this.syncPolicy = Objects.requireNonNull(syncPolicy, "syncPolicy cannot be null");
+        this.adaptiveVolumeController = adaptiveVolumeController != null
+                ? adaptiveVolumeController
+                : new VoxAdaptiveVolumeController(new VoxAdaptiveVolumeController.Bridge() {
+                    @Override
+                    public void setOriginalVideoVolume(float volume01) {
+                        duckingBridge.setOriginalVideoVolume(volume01);
+                    }
+
+                    @Override
+                    public float getOriginalVideoVolume() {
+                        return duckingBridge.getOriginalVideoVolume();
+                    }
+
+                    @Override
+                    public boolean isOriginalVideoMuted() {
+                        return duckingBridge.isOriginalVideoMuted();
+                    }
+
+                    @Override
+                    public void setOriginalVideoMuted(boolean muted) {
+                        duckingBridge.setOriginalVideoMuted(muted);
+                    }
+
+                    @Override
+                    public boolean isTranslationPlaying() {
+                        synchronized (lock) {
+                            return isPlaying && activePlayer != null && activePlayer.isPlaying();
+                        }
+                    }
+
+                    @Override
+                    public boolean isMainVideoPlaying() {
+                        return duckingBridge.isMainVideoPlaying();
+                    }
+                });
+    }
+
+    @NonNull
+    public VoxAdaptiveVolumeController getAdaptiveVolumeController() {
+        return adaptiveVolumeController;
+    }
+
+    public void syncMixLevels() {
+        synchronized (lock) {
+            boolean autoVol = duckingBridge.isAutoVolumeEnabled();
+            VoxAdaptiveVolumeController.AutoVolumeMode mode = !autoVol
+                    ? VoxAdaptiveVolumeController.AutoVolumeMode.OFF
+                    : (duckingBridge.isSmartDuckingEnabled()
+                        ? VoxAdaptiveVolumeController.AutoVolumeMode.ADAPTIVE
+                        : VoxAdaptiveVolumeController.AutoVolumeMode.FIXED);
+            adaptiveVolumeController.setMode(mode);
+            adaptiveVolumeController.setFixedTarget(duckingBridge.getOriginalVolumeMultiplier());
+            adaptiveVolumeController.setDuckingStrength01(duckingBridge.getDuckingStrength01());
+            adaptiveVolumeController.setSyncVolumeEnabled(duckingBridge.isSyncVolumeEnabled());
+            if (!autoVol && isDucked) {
+                restoreOriginalAudioLocked();
+            }
+        }
     }
 
     public static AudioPlayerFactory createDefaultPlayerFactory(@NonNull final Context context) {
@@ -143,6 +263,16 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
                     }
 
                     @Override
+                    public long getBufferedPositionMs() {
+                        return player.getBufferedPositionMs();
+                    }
+
+                    @Override
+                    public boolean isBuffering() {
+                        return player.isBuffering();
+                    }
+
+                    @Override
                     public void pause() {
                         player.pause();
                     }
@@ -166,6 +296,21 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
                     public boolean isPlaying() {
                         return player.isPlaying();
                     }
+
+                    @Override
+                    public VoxAudioLevelProcessor getAudioLevelProcessor() {
+                        return player.getAudioLevelProcessor();
+                    }
+
+                    @Override
+                    public VoxAudioBooster getAudioBooster() {
+                        return player.getAudioBooster();
+                    }
+
+                    @Override
+                    public void configureBooster(boolean enabled, int boostPercent) {
+                        player.configureBooster(enabled, boostPercent);
+                    }
                 };
             }
         };
@@ -180,7 +325,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
     @Override
     public void onStateChanged(@NonNull YandexVotState state) {
         synchronized (lock) {
-            if (state.getGenerationId() < currentGeneration && currentGeneration != 0) {
+            if (activePlayer != null && state.getGenerationId() < currentGeneration && currentGeneration != 0) {
                 YandexVotLog.w(TAG, "Dropping stale state: stateGen=" + state.getGenerationId() + " currentGen=" + currentGeneration);
                 return;
             }
@@ -198,7 +343,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
 
     public void startPlayback(long generationId, @Nullable String audioUrl, float speed) {
         synchronized (lock) {
-            if (generationId < currentGeneration && currentGeneration != 0) {
+            if (activePlayer != null && generationId < currentGeneration && currentGeneration != 0) {
                 YandexVotLog.w(TAG, "Dropping stale startPlayback: gen=" + generationId + " currentGen=" + currentGeneration);
                 return;
             }
@@ -212,67 +357,89 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
 
             stopAndReleasePlayerLocked();
 
+            currentPlaybackSpeed = speed > 0 ? speed : 1.0f;
+            currentSourceUrl = audioUrl;
+            routeTracker = new VoxAudioProxyFallback.BoundedRouteTracker(audioUrl, duckingBridge.getProxyWorkerHost());
+
             final AudioPlayer player = playerFactory.createPlayer();
+            player.configureBooster(duckingBridge.isAudioBoosterEnabled(), duckingBridge.getAudioBoosterPercent());
             activePlayer = player;
             isPrepared = false;
             isPlaying = false;
+            isMainBuffering = duckingBridge.isMainVideoBuffering();
 
-            YandexVotLog.i(TAG, "generation=" + generationId + " prepare_start");
-
-            final int sessionId = (int) (generationId & 0x7FFFFFFF);
-            player.prepare(sessionId, audioUrl, speed > 0 ? speed : 1.0f, new AudioPlayer.Callback() {
-                @Override
-                public void onPrepared() {
-                    synchronized (lock) {
-                        if (generationId != currentGeneration || activePlayer != player) {
-                            YandexVotLog.w(TAG, "generation=" + generationId + " prepared but generation changed (current=" + currentGeneration + ")");
-                            return;
-                        }
-                        isPrepared = true;
-                        YandexVotLog.i(TAG, "generation=" + generationId + " prepared");
-
-                        long targetPosMs = duckingBridge.determineInitialPlaybackPosition();
-                        if (targetPosMs <= INITIAL_SYNC_TOLERANCE_MS) {
-                            onInitialSyncCompleteLocked(generationId, player);
-                        } else {
-                            YandexVotLog.i(TAG, "generation=" + generationId + " initial_seek target_ms=" + targetPosMs);
-                            player.seekTo(targetPosMs);
-                        }
-                    }
-                }
-
-                @Override
-                public void onSeekProcessed() {
-                    synchronized (lock) {
-                        if (generationId != currentGeneration || activePlayer != player) {
-                            return;
-                        }
-                        if (!isPlaying) {
-                            onInitialSyncCompleteLocked(generationId, player);
-                        }
-                    }
-                }
-
-                @Override
-                public void onError(@NonNull Exception error) {
-                    synchronized (lock) {
-                        if (generationId != currentGeneration || activePlayer != player) {
-                            return;
-                        }
-                        YandexVotLog.e(TAG, "generation=" + generationId + " error=playback_error");
-                        handleStopLocked(generationId, "playback_error");
-                        notifyErrorLocked(generationId, "playback_error");
-                    }
-                }
-            });
+            prepareWithRouteLocked(generationId, player, routeTracker.getCurrentUrl(), currentPlaybackSpeed);
         }
+    }
+
+    private void prepareWithRouteLocked(long generationId, @NonNull AudioPlayer player, @NonNull String url, float speed) {
+        YandexVotLog.i(TAG, "generation=" + generationId + " prepare_start url=" + url);
+
+        final int sessionId = (int) (generationId & 0x7FFFFFFF);
+        player.prepare(sessionId, url, speed > 0 ? speed : 1.0f, new AudioPlayer.Callback() {
+            @Override
+            public void onPrepared() {
+                synchronized (lock) {
+                    if (generationId != currentGeneration || activePlayer != player) {
+                        YandexVotLog.w(TAG, "generation=" + generationId + " prepared but generation changed (current=" + currentGeneration + ")");
+                        return;
+                    }
+                    isPrepared = true;
+                    YandexVotLog.i(TAG, "generation=" + generationId + " prepared");
+
+                    long targetPosMs = duckingBridge.determineInitialPlaybackPosition();
+                    targetPosMs = syncPolicy.clampPosition(targetPosMs, duckingBridge.getVideoDurationMs());
+                    if (targetPosMs <= INITIAL_SYNC_TOLERANCE_MS) {
+                        onInitialSyncCompleteLocked(generationId, player);
+                    } else {
+                        YandexVotLog.i(TAG, "generation=" + generationId + " initial_seek target_ms=" + targetPosMs);
+                        player.seekTo(targetPosMs);
+                    }
+                }
+            }
+
+            @Override
+            public void onSeekProcessed() {
+                synchronized (lock) {
+                    if (generationId != currentGeneration || activePlayer != player) {
+                        return;
+                    }
+                    if (!isPlaying) {
+                        onInitialSyncCompleteLocked(generationId, player);
+                    }
+                }
+            }
+
+            @Override
+            public void onError(@NonNull Exception error) {
+                synchronized (lock) {
+                    if (generationId != currentGeneration || activePlayer != player) {
+                        return;
+                    }
+                    // Bounded 1-step route fallback check (Proxy <-> Direct)
+                    if (routeTracker != null && routeTracker.canAttemptFallback()) {
+                        String fallbackUrl = routeTracker.trySwitchToFallback();
+                        if (fallbackUrl != null) {
+                            YandexVotLog.w(TAG, "generation=" + generationId + " primary route failed (" + error.getMessage() + "), retrying route fallback: " + fallbackUrl);
+                            currentSourceUrl = fallbackUrl;
+                            notifyRouteFallbackLocked(generationId, fallbackUrl);
+                            prepareWithRouteLocked(generationId, player, fallbackUrl, currentPlaybackSpeed);
+                            return;
+                        }
+                    }
+                    YandexVotLog.e(TAG, "generation=" + generationId + " error=playback_error (route fallback exhausted or unavailable)");
+                    handleStopLocked(generationId, "playback_error");
+                    notifyErrorLocked(generationId, "playback_error");
+                }
+            }
+        });
     }
 
     private void handleReadyStateLocked(@NonNull YandexVotState state) {
         long gen = state.getGenerationId();
         currentGeneration = gen;
         String audioUrl = state.getAudioUrl();
-        startPlayback(gen, audioUrl, 1.0f);
+        startPlayback(gen, audioUrl, currentPlaybackSpeed);
     }
 
     private void onInitialSyncCompleteLocked(long generationId, @NonNull AudioPlayer player) {
@@ -284,32 +451,68 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
             return;
         }
 
+        adaptiveVolumeController.setLevelProcessor(player.getAudioLevelProcessor());
+        VoxAdaptiveVolumeController.AutoVolumeMode mode;
+        if (!duckingBridge.isAutoVolumeEnabled()) {
+            mode = VoxAdaptiveVolumeController.AutoVolumeMode.OFF;
+        } else if (!duckingBridge.isSmartDuckingEnabled()) {
+            mode = VoxAdaptiveVolumeController.AutoVolumeMode.FIXED;
+        } else {
+            mode = VoxAdaptiveVolumeController.AutoVolumeMode.ADAPTIVE;
+        }
+        adaptiveVolumeController.setMode(mode);
+        adaptiveVolumeController.setFixedTarget(duckingBridge.getOriginalVolumeMultiplier());
+        adaptiveVolumeController.setDuckingStrength01(duckingBridge.getDuckingStrength01());
+        adaptiveVolumeController.setSyncVolumeEnabled(duckingBridge.isSyncVolumeEnabled());
+
         duckOriginalAudioLocked();
 
         float volume = duckingBridge.getTranslationVolume();
         boolean mainPlaying = duckingBridge.isMainVideoPlaying();
+        boolean mainBuffering = isMainBuffering || duckingBridge.isMainVideoBuffering();
 
         player.startPlayback(volume);
         isPlaying = true;
         YandexVotLog.i(TAG, "generation=" + generationId + " audible_start");
 
-        if (!mainPlaying) {
+        if (!mainPlaying || mainBuffering) {
             player.pause();
-            YandexVotLog.i(TAG, "generation=" + generationId + " pause");
+            YandexVotLog.i(TAG, "generation=" + generationId + " pause (mainPlaying=" + mainPlaying + ", buffering=" + mainBuffering + ")");
             notifyPausedLocked(generationId);
         } else {
             notifyActiveLocked(generationId);
         }
 
-        lastSyncSeekTimestamp = System.currentTimeMillis();
+        lastSyncSeekTimestamp = 0;
+    }
+
+    public void onBuffering() {
+        synchronized (lock) {
+            isMainBuffering = true;
+            if (activePlayer != null && isPlaying) {
+                activePlayer.pause();
+                YandexVotLog.i(TAG, "generation=" + currentGeneration + " buffering_hold");
+                notifyPausedLocked(currentGeneration);
+            }
+        }
     }
 
     public void onPlay() {
         synchronized (lock) {
+            isMainBuffering = false;
             if (activePlayer != null && isPlaying) {
+                long mainPos = duckingBridge.getCurrentVideoPositionMs();
+                long transPos = activePlayer.getPositionMs();
+                long now = System.currentTimeMillis();
+                if (mainPos >= 0 && Math.abs(mainPos - transPos) > 250 && (lastSyncSeekTimestamp == 0 || now - lastSyncSeekTimestamp > 1000L)) {
+                    long clampedPos = syncPolicy.clampPosition(mainPos, duckingBridge.getVideoDurationMs());
+                    activePlayer.seekTo(clampedPos);
+                    lastSyncSeekTimestamp = now;
+                    YandexVotLog.i(TAG, "generation=" + currentGeneration + " onPlay resync target_ms=" + clampedPos + " (delta=" + (mainPos - transPos) + ", version=1.11.17)");
+                }
                 activePlayer.resume();
                 duckOriginalAudioLocked();
-                YandexVotLog.i(TAG, "generation=" + currentGeneration + " resume");
+                YandexVotLog.i(TAG, "generation=" + currentGeneration + " resume (version=1.11.17)");
                 notifyActiveLocked(currentGeneration);
             }
         }
@@ -317,6 +520,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
 
     public void onPause() {
         synchronized (lock) {
+            isMainBuffering = false;
             if (activePlayer != null) {
                 activePlayer.pause();
                 YandexVotLog.i(TAG, "generation=" + currentGeneration + " pause");
@@ -328,17 +532,19 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
     public void onSeek(long targetPositionMs) {
         synchronized (lock) {
             if (activePlayer != null) {
+                long clampedPos = syncPolicy.clampPosition(targetPositionMs, duckingBridge.getVideoDurationMs());
                 lastSyncSeekTimestamp = System.currentTimeMillis();
-                activePlayer.seekTo(targetPositionMs);
-                YandexVotLog.i(TAG, "generation=" + currentGeneration + " seek target_ms=" + targetPositionMs);
+                activePlayer.seekTo(clampedPos);
+                YandexVotLog.i(TAG, "generation=" + currentGeneration + " seek target_ms=" + clampedPos);
             }
         }
     }
 
     public void setPlaybackSpeed(float speed) {
         synchronized (lock) {
+            currentPlaybackSpeed = speed > 0 ? speed : 1.0f;
             if (activePlayer != null) {
-                activePlayer.setPlaybackSpeed(speed);
+                activePlayer.setPlaybackSpeed(currentPlaybackSpeed);
             }
         }
     }
@@ -358,20 +564,120 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
             }
 
             long now = System.currentTimeMillis();
-            if (now - lastSyncSeekTimestamp < SYNC_SEEK_COOLDOWN_MS) {
+            long transPosMs = activePlayer.getPositionMs();
+            boolean mainPlaying = duckingBridge.isMainVideoPlaying();
+            boolean mainBuffering = isMainBuffering || duckingBridge.isMainVideoBuffering();
+            long durationMs = duckingBridge.getVideoDurationMs();
+            float mainSpeed = duckingBridge.getMainPlaybackSpeed();
+
+            VoxAudioSyncDecision decision = syncPolicy.evaluate(
+                    mainPosMs,
+                    transPosMs,
+                    mainPlaying,
+                    mainBuffering,
+                    activePlayer.isPlaying(),
+                    durationMs,
+                    mainSpeed > 0 ? mainSpeed : currentPlaybackSpeed,
+                    currentPlaybackSpeed,
+                    lastSyncSeekTimestamp,
+                    now
+            );
+
+            YandexVotLog.i(TAG, "generation=" + currentGeneration + " sync action=" + decision.getAction() + " delta_ms=" + decision.getDriftMs());
+
+            switch (decision.getAction()) {
+                case HOLD_BUFFERING:
+                case PAUSE:
+                    activePlayer.pause();
+                    notifyPausedLocked(currentGeneration);
+                    break;
+                case RESUME:
+                    activePlayer.resume();
+                    duckOriginalAudioLocked();
+                    notifyActiveLocked(currentGeneration);
+                    break;
+                case SPEED_UPDATE:
+                    setPlaybackSpeed(decision.getTargetSpeed());
+                    break;
+                case HARD_SEEK:
+                case SOFT_SEEK:
+                    lastSyncSeekTimestamp = now;
+                    activePlayer.seekTo(decision.getTargetPositionMs());
+                    YandexVotLog.i(TAG, "generation=" + currentGeneration + " drift_seek target_ms=" + decision.getTargetPositionMs() + " reason=" + decision.getReason());
+                    break;
+                case NOOP:
+                default:
+                    break;
+            }
+        }
+    }
+
+    public void refreshSource(long generationId, @NonNull String newAudioUrl, long resumePositionMs, float speed) {
+        synchronized (lock) {
+            if (activePlayer != null && generationId < currentGeneration && currentGeneration != 0) {
+                YandexVotLog.w(TAG, "Dropping stale refreshSource: gen=" + generationId + " currentGen=" + currentGeneration);
                 return;
             }
+            YandexVotLog.i(TAG, "generation=" + generationId + " refreshSource url=" + newAudioUrl + " resumePos=" + resumePositionMs);
+            stopAndReleasePlayerLocked();
 
-            long transPosMs = activePlayer.getPositionMs();
-            long delta = Math.abs(mainPosMs - transPosMs);
+            currentGeneration = generationId;
+            currentPlaybackSpeed = speed > 0 ? speed : currentPlaybackSpeed;
+            currentSourceUrl = newAudioUrl;
+            routeTracker = new VoxAudioProxyFallback.BoundedRouteTracker(newAudioUrl, duckingBridge.getProxyWorkerHost());
 
-            YandexVotLog.i(TAG, "generation=" + currentGeneration + " sync delta_ms=" + delta);
+            final AudioPlayer player = playerFactory.createPlayer();
+            player.configureBooster(duckingBridge.isAudioBoosterEnabled(), duckingBridge.getAudioBoosterPercent());
+            activePlayer = player;
+            isPrepared = false;
+            isPlaying = false;
+            isMainBuffering = duckingBridge.isMainVideoBuffering();
 
-            if (delta > SYNC_THRESHOLD_MS) {
-                YandexVotLog.i(TAG, "generation=" + currentGeneration + " drift_seek target_ms=" + mainPosMs);
-                lastSyncSeekTimestamp = now;
-                activePlayer.seekTo(mainPosMs);
-            }
+            final int sessionId = (int) (generationId & 0x7FFFFFFF);
+            player.prepare(sessionId, routeTracker.getCurrentUrl(), currentPlaybackSpeed, new AudioPlayer.Callback() {
+                @Override
+                public void onPrepared() {
+                    synchronized (lock) {
+                        if (generationId != currentGeneration || activePlayer != player) return;
+                        isPrepared = true;
+                        long targetPosMs = syncPolicy.clampPosition(resumePositionMs, duckingBridge.getVideoDurationMs());
+                        if (targetPosMs <= INITIAL_SYNC_TOLERANCE_MS) {
+                            onInitialSyncCompleteLocked(generationId, player);
+                        } else {
+                            player.seekTo(targetPosMs);
+                        }
+                    }
+                }
+
+                @Override
+                public void onSeekProcessed() {
+                    synchronized (lock) {
+                        if (generationId != currentGeneration || activePlayer != player) return;
+                        if (!isPlaying) {
+                            onInitialSyncCompleteLocked(generationId, player);
+                        }
+                    }
+                }
+
+                @Override
+                public void onError(@NonNull Exception error) {
+                    synchronized (lock) {
+                        if (generationId != currentGeneration || activePlayer != player) return;
+                        if (routeTracker != null && routeTracker.canAttemptFallback()) {
+                            String fallbackUrl = routeTracker.trySwitchToFallback();
+                            if (fallbackUrl != null) {
+                                YandexVotLog.w(TAG, "generation=" + generationId + " refresh primary route failed, retrying route fallback: " + fallbackUrl);
+                                currentSourceUrl = fallbackUrl;
+                                notifyRouteFallbackLocked(generationId, fallbackUrl);
+                                prepareWithRouteLocked(generationId, player, fallbackUrl, currentPlaybackSpeed);
+                                return;
+                            }
+                        }
+                        handleStopLocked(generationId, "refresh_playback_error");
+                        notifyErrorLocked(generationId, "refresh_playback_error");
+                    }
+                }
+            });
         }
     }
 
@@ -392,6 +698,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         synchronized (lock) {
             YandexVotLog.i(TAG, "generation=" + currentGeneration + " video_switch");
             currentGeneration++;
+            adaptiveVolumeController.onVideoChanged();
             handleStopLocked(currentGeneration, "video_switch");
         }
     }
@@ -410,10 +717,16 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         }
         isPrepared = false;
         isPlaying = false;
+        isMainBuffering = false;
+        routeTracker = null;
     }
 
     private void duckOriginalAudioLocked() {
+        if (!duckingBridge.isAutoVolumeEnabled()) {
+            return;
+        }
         if (!isDucked) {
+            adaptiveVolumeController.start(duckingBridge.getOriginalVideoVolume(), duckingBridge.isOriginalVideoMuted());
             duckingBridge.duckOriginalAudio();
             isDucked = true;
         }
@@ -421,6 +734,7 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
 
     private void restoreOriginalAudioLocked() {
         if (isDucked) {
+            adaptiveVolumeController.stop();
             duckingBridge.restoreOriginalAudio();
             isDucked = false;
         }
@@ -450,9 +764,33 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
         }
     }
 
+    private void notifyRouteFallbackLocked(long gen, @NonNull String fallbackUrl) {
+        if (stateListener != null) {
+            stateListener.onRouteFallbackAttempted(gen, fallbackUrl);
+        }
+    }
+
     public boolean isPlaying() {
         synchronized (lock) {
             return isPlaying && activePlayer != null && activePlayer.isPlaying();
+        }
+    }
+
+    public long getPositionMs() {
+        synchronized (lock) {
+            return activePlayer != null ? activePlayer.getPositionMs() : 0L;
+        }
+    }
+
+    public long getBufferedPositionMs() {
+        synchronized (lock) {
+            return activePlayer != null ? activePlayer.getBufferedPositionMs() : 0L;
+        }
+    }
+
+    public boolean isBuffering() {
+        synchronized (lock) {
+            return activePlayer != null && activePlayer.isBuffering();
         }
     }
 
@@ -471,6 +809,53 @@ public class YandexVotPlaybackAdapter implements YandexVotOrchestrator.Listener 
     public long getCurrentGeneration() {
         synchronized (lock) {
             return currentGeneration;
+        }
+    }
+
+    public float getCurrentPlaybackSpeed() {
+        synchronized (lock) {
+            return currentPlaybackSpeed;
+        }
+    }
+
+    public boolean isMainBuffering() {
+        synchronized (lock) {
+            return isMainBuffering;
+        }
+    }
+
+    @Nullable
+    public String getCurrentSourceUrl() {
+        synchronized (lock) {
+            return currentSourceUrl;
+        }
+    }
+
+    @NonNull
+    public VoxAudioSyncPolicy getSyncPolicy() {
+        return syncPolicy;
+    }
+
+    @Nullable
+    public VoxAudioProxyFallback.BoundedRouteTracker getRouteTracker() {
+        synchronized (lock) {
+            return routeTracker;
+        }
+    }
+
+    public void onUserVideoVolumeChanged(float newVolume01) {
+        adaptiveVolumeController.onUserVideoVolumeChanged(newVolume01);
+    }
+
+    public int onTranslationVolumeChanged(int newTranslationPercent, int currentVideoPercent) {
+        return adaptiveVolumeController.onTranslationVolumeChanged(newTranslationPercent, currentVideoPercent);
+    }
+
+    public void configureBooster(boolean enabled, int boostPercent) {
+        synchronized (lock) {
+            if (activePlayer != null) {
+                activePlayer.configureBooster(enabled, boostPercent);
+            }
         }
     }
 }

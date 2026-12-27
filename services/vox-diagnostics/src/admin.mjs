@@ -1,4 +1,4 @@
-import { normalizeStatus, STATUS_LABELS } from './storage.mjs';
+import { normalizeStatus, STATUS_LABELS, PRIMARY_STATUSES, STATUS_COLORS, CANONICAL_STATUSES } from './storage.mjs';
 import crypto from 'crypto';
 
 /**
@@ -119,10 +119,14 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
   const reports7d = stats.reports7d || 0;
   const activeIssues = stats.activeIssuesCount || 0;
   const newCount = stats.newCount ?? 0;
+  const triagedCount = stats.triagedCount ?? 0;
   const inProgressCount = stats.inProgressCount ?? 0;
+  const fixedAwaitingCount = stats.fixedAwaitingCount ?? 0;
+  const closedCount = stats.closedCount ?? 0;
   const resolvedCount = stats.resolvedCount ?? 0;
   const knownIssueCount = stats.knownIssueCount ?? 0;
   const ignoredTestCount = stats.ignoredTestCount ?? 0;
+  const otherCount = stats.otherCount ?? stats.unknownCount ?? 0;
   const attentionCount = stats.attentionCount ?? 0;
 
   return `<!DOCTYPE html>
@@ -263,6 +267,78 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     .kpi-card[data-metric="IN_PROGRESS"]::before { background: var(--warning); }
     .kpi-card[data-metric="attention"]::before { background: var(--danger); }
     .kpi-card[data-metric="RESOLVED"]::before { background: var(--success); }
+    .kpi-card[data-metric="LIVE"]::before { background: #38bdf8; }
+    .kpi-card[data-metric="TRANSLATION"]::before { background: #c084fc; }
+    .kpi-card[data-metric="DOWNLOAD"]::before { background: #f59e0b; }
+    .kpi-card[data-metric="NETWORK"]::before { background: #2dd4bf; }
+
+    /* Attention Section */
+    .attention-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .attention-card {
+      background: rgba(239, 68, 68, 0.06);
+      border: 1px solid rgba(239, 68, 68, 0.22);
+      border-radius: var(--radius-sm);
+      padding: 10px 14px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: all 0.15s ease;
+      text-align: left;
+    }
+    .attention-card:hover {
+      background: rgba(239, 68, 68, 0.14);
+      border-color: var(--danger);
+      transform: translateY(-1px);
+    }
+    .attention-card-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #fca5a5;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+    }
+    .attention-card-desc {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    /* Category Chips */
+    .category-chips {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 0 12px 0;
+      align-items: center;
+    }
+    .category-chip {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-full);
+      padding: 5px 14px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.15s ease;
+    }
+    .category-chip:hover {
+      background: var(--surface-alt);
+      color: var(--text-bright);
+      border-color: var(--border-focus);
+    }
+    .category-chip.active {
+      background: var(--accent);
+      color: #fff;
+      border-color: var(--accent);
+      box-shadow: 0 0 10px var(--accent-glow);
+    }
     .kpi-card:hover {
       border-color: var(--border-focus);
       background: var(--surface-alt);
@@ -469,6 +545,17 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     .btn-outline {
       background: transparent;
     }
+    .btn-success {
+      background: rgba(16, 185, 129, 0.15);
+      border-color: #10b981;
+      color: #34d399;
+      font-weight: 600;
+    }
+    .btn-success:hover {
+      background: #10b981;
+      border-color: #10b981;
+      color: #fff;
+    }
     .btn-sm {
       height: 28px;
       padding: 3px 10px;
@@ -490,12 +577,15 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     .tag-tizen { background: rgba(59, 130, 246, 0.15); color: var(--accent); }
     .tag-error { background: rgba(239, 68, 68, 0.15); color: #f87171; }
     .tag-status-new { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
-    .tag-status-in_progress, .tag-status-reviewed { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
-    .tag-status-needs_info { background: rgba(168, 85, 247, 0.15); color: #c084fc; }
-    .tag-status-fixed_pending_verification { background: rgba(20, 184, 166, 0.15); color: #2dd4bf; }
-    .tag-status-closed { background: rgba(16, 185, 129, 0.15); color: #34d399; }
-    .tag-status-known, .tag-status-known_issue { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
-    .tag-status-resolved { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+    .tag-status-investigating, .tag-status-in_progress, .tag-status-triaged, .tag-status-reviewed { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
+    .tag-status-root_cause_found { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
+    .tag-status-fix_implemented { background: rgba(59, 130, 246, 0.15); color: #60a5fa; }
+    .tag-status-testing { background: rgba(56, 189, 248, 0.15); color: #38bdf8; }
+    .tag-status-fixed_awaiting_verification, .tag-status-fixed_pending_verification { background: rgba(20, 184, 166, 0.15); color: #2dd4bf; }
+    .tag-status-verified { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+    .tag-status-regression { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+    .tag-status-known_limitation, .tag-status-known, .tag-status-known_issue, .tag-status-wont_fix { background: rgba(148, 163, 184, 0.15); color: #cbd5e1; }
+    .tag-status-resolved, .tag-status-closed { background: rgba(16, 185, 129, 0.15); color: #34d399; }
     .tag-status-test, .tag-status-ignored, .tag-status-ignored_test { background: rgba(156, 163, 175, 0.15); color: #9ca3af; }
     .tag-purpose-test { background: rgba(156, 163, 175, 0.2); color: var(--text-muted); font-size: 10px; }
 
@@ -556,13 +646,23 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
       outline: none;
     }
     .status-select[data-status="NEW"] { color: #93c5fd; border-color: rgba(147, 197, 253, 0.3); }
-    .status-select[data-status="IN_PROGRESS"] { color: #fbbf24; border-color: rgba(251, 191, 36, 0.3); }
-    .status-select[data-status="NEEDS_INFO"] { color: #c084fc; border-color: rgba(192, 132, 252, 0.3); }
+    .status-select[data-status="INVESTIGATING"] { color: #fbbf24; border-color: rgba(251, 191, 36, 0.3); }
+    .status-select[data-status="ROOT_CAUSE_FOUND"] { color: #f59e0b; border-color: rgba(245, 158, 11, 0.3); }
+    .status-select[data-status="FIX_IMPLEMENTED"] { color: #60a5fa; border-color: rgba(96, 165, 250, 0.3); }
+    .status-select[data-status="TESTING"] { color: #38bdf8; border-color: rgba(56, 189, 248, 0.3); }
+    .status-select[data-status="FIXED_AWAITING_VERIFICATION"] { color: #2dd4bf; border-color: rgba(45, 212, 191, 0.3); }
+    .status-select[data-status="VERIFIED"] { color: #34d399; border-color: rgba(52, 211, 153, 0.3); }
+    .status-select[data-status="REGRESSION"] { color: #f87171; border-color: rgba(239, 68, 68, 0.3); }
+    .status-select[data-status="KNOWN_LIMITATION"] { color: #94a3b8; border-color: rgba(148, 163, 184, 0.3); }
+    .status-select[data-status="IGNORED"] { color: #9ca3af; border-color: rgba(156, 163, 175, 0.3); }
+    /* Legacy states */
     .status-select[data-status="FIXED_PENDING_VERIFICATION"] { color: #2dd4bf; border-color: rgba(45, 212, 191, 0.3); }
-    .status-select[data-status="CLOSED"] { color: #34d399; border-color: rgba(52, 211, 153, 0.3); }
     .status-select[data-status="RESOLVED"] { color: #6ee7b7; border-color: rgba(110, 231, 183, 0.3); }
-    .status-select[data-status="KNOWN_ISSUE"] { color: #cbd5e1; border-color: rgba(203, 213, 225, 0.3); }
-    .status-select[data-status="IGNORED_TEST"], .status-select[data-status="IGNORED"] { color: #9ca3af; border-color: rgba(156, 163, 175, 0.3); }
+    .status-select[data-status="IGNORED_TEST"] { color: #9ca3af; border-color: rgba(156, 163, 175, 0.3); }
+    .status-select[data-status="IN_PROGRESS"], .status-select[data-status="TRIAGED"] { color: #fbbf24; border-color: rgba(251, 191, 36, 0.3); }
+    .status-select[data-status="NEEDS_INFO"] { color: #c084fc; border-color: rgba(192, 132, 252, 0.3); }
+    .status-select[data-status="CLOSED"] { color: #34d399; border-color: rgba(52, 211, 153, 0.3); }
+    .status-select[data-status="KNOWN_ISSUE"], .status-select[data-status="WONT_FIX"] { color: #cbd5e1; border-color: rgba(203, 213, 225, 0.3); }
     .note-preview {
       display: block;
       max-width: 180px;
@@ -796,7 +896,289 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     #viewIssues tbody td:nth-child(6)::before { content: 'Решено'; }
     #viewIssues tbody td:nth-child(7)::before { content: 'Известно'; }
     #viewIssues tbody td:nth-child(n+3):nth-child(-n+7)::before { display: block; color: var(--text-dim); font-size: 10px; text-transform: uppercase; margin-bottom: 3px; }
-  </style>
+  
+    /* Batch Action Bar */
+    .batch-action-bar {
+      position: sticky;
+      top: 10px;
+      z-index: 100;
+      background: rgba(19, 28, 46, 0.95);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 10px 16px;
+      margin-bottom: 16px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+      animation: slideDown 0.2s ease-out;
+    }
+    @keyframes slideDown {
+      from { opacity: 0; transform: translateY(-10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .batch-bar-content {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    .batch-actions-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Device Cards */
+    .device-model-card {
+      background: var(--surface-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      margin-bottom: 16px;
+      overflow: hidden;
+      transition: border-color 0.2s;
+    }
+    .device-model-header {
+      padding: 14px 18px;
+      background: var(--surface-alt);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .device-model-header:hover {
+      background: rgba(59, 130, 246, 0.1);
+    }
+    .installations-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    .installations-table th, .installations-table td {
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.05);
+      text-align: left;
+    }
+    .install-id-pill {
+      font-family: monospace;
+      font-size: 12px;
+      background: rgba(255,255,255,0.06);
+      padding: 3px 8px;
+      border-radius: 4px;
+      color: #93c5fd;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Analytics Styles */
+    .analytics-period-btn.active {
+      background: var(--accent) !important;
+      color: #fff !important;
+    }
+    .chart-bar-row {
+      display: flex;
+      align-items: center;
+      margin-bottom: 8px;
+      font-size: 12px;
+    }
+    .chart-bar-label {
+      width: 130px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text-muted);
+    }
+    .chart-bar-track {
+      flex: 1;
+      height: 18px;
+      background: rgba(255,255,255,0.05);
+      border-radius: 4px;
+      overflow: hidden;
+      margin: 0 10px;
+      position: relative;
+    }
+    .chart-bar-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #3b82f6, #60a5fa);
+      border-radius: 4px;
+      transition: width 0.4s ease-out;
+    }
+    .chart-bar-value {
+      width: 45px;
+      text-align: right;
+      font-weight: 600;
+      color: var(--text-bright);
+    }
+
+    /* =====================================================================
+       Dashboard 2.0 Responsive Design Rules (Mobile 320/360/390/430px, Tablet 768px, Desktop)
+       ===================================================================== */
+    html, body {
+      overflow-x: hidden;
+      width: 100%;
+    }
+
+    /* Base touch target accessibility */
+    button, .btn, .category-chip, .filter-select, .modal-tab-btn, .action-btn {
+      min-height: 44px;
+      touch-action: manipulation;
+    }
+
+    /* Small Desktop / Tablet Landscape (<= 1024px) */
+    @media (max-width: 1024px) {
+      body {
+        padding: 16px 18px;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    /* Tablet Portrait (<= 768px) */
+    @media (max-width: 768px) {
+      body {
+        padding: 14px 14px;
+      }
+      .header {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+      }
+      .header-actions {
+        width: 100%;
+        justify-content: space-between;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: repeat(2, 1fr);
+        gap: 10px;
+      }
+      .attention-grid {
+        grid-template-columns: 1fr;
+      }
+      .toolbar {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .search-box {
+        width: 100%;
+        max-width: 100%;
+      }
+      .search-box input {
+        width: 100%;
+      }
+      .toolbar-extra-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+      .modal {
+        width: 100vw;
+        max-width: 100vw;
+        border-left: none;
+      }
+      .table-container {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        width: 100%;
+      }
+      .nav-tabs {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 4px;
+      }
+      .nav-tabs::-webkit-scrollbar {
+        display: none;
+      }
+      .nav-tab {
+        white-space: nowrap;
+        padding: 8px 14px;
+        font-size: 13px;
+      }
+    }
+
+    /* Mobile Standard / Modern (<= 480px, covers 320px, 360px, 390px, 430px) */
+    @media (max-width: 480px) {
+      body {
+        padding: 10px 10px;
+      }
+      .header {
+        margin-bottom: 14px;
+        padding-bottom: 12px;
+      }
+      .logo {
+        font-size: 17px;
+      }
+      .header-actions {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+      }
+      .header-actions .btn, .header-actions .retention-pill {
+        width: 100%;
+        text-align: center;
+        justify-content: center;
+      }
+      .kpi-primary-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .kpi-card {
+        padding: 12px 14px;
+      }
+      .category-chips {
+        padding-bottom: 8px;
+      }
+      .category-chip {
+        font-size: 11px;
+        padding: 6px 10px;
+        white-space: nowrap;
+      }
+      .toolbar-extra-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .modal-header {
+        padding: 12px 14px;
+      }
+      .modal-body {
+        padding: 14px 12px;
+      }
+      .modal-tabs {
+        gap: 4px;
+      }
+      .modal-tab-btn {
+        padding: 8px 12px;
+        font-size: 12px;
+      }
+      pre, code {
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+    }
+
+    /* Ultra-compact Phone (<= 360px, e.g. 320px iPhone SE 1st gen) */
+    @media (max-width: 360px) {
+      body {
+        padding: 8px 8px;
+      }
+      .logo {
+        font-size: 15px;
+      }
+      .badge-vox {
+        font-size: 9px;
+        padding: 2px 6px;
+      }
+      .kpi-card {
+        padding: 10px 12px;
+      }
+      .kpi-value {
+        font-size: 20px;
+      }
+    }
+
+</style>
 </head>
 <body>
   <!-- Header -->
@@ -808,6 +1190,9 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     </div>
     <div class="header-actions">
       <span class="retention-pill">Хранение: 30 дней</span>
+      <button class="btn btn-success" id="headerDownloadAllZipBtn" type="button" title="Скачать все новые и в работе диагностические отчёты (ZIP)">
+        <span>📦 Скачать все новые и в работе (ZIP)</span>
+      </button>
       <button class="btn btn-primary" id="refreshButton">
         <span>Обновить</span>
       </button>
@@ -815,28 +1200,58 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
       <div class="action-menu-dropdown">
         <button class="btn" id="headerMoreBtn" title="Ещё действия">⋯</button>
         <div class="action-menu-popup" id="headerMorePopup">
+          <button class="action-menu-item" id="downloadAllPendingZipBtn" style="color: #34d399;">📦 Скачать все новые и в работе (ZIP)</button>
+          <button class="action-menu-item" id="batchInvestigateBtn" style="color: #60a5fa;">🚀 Перевести утверждённые отчёты в «В работе»</button>
           <button class="action-menu-item" id="purgeAllBtn" style="color: var(--danger);">🗑️ Очистить все логи</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Primary KPIs + Secondary Strip -->
+  <!-- Primary KPIs + Subsystem Cards (Dashboard 3.0) -->
   <div class="kpi-section">
     <div class="kpi-primary-grid">
       <button class="kpi-card" type="button" data-metric="NEW" title="Показать новые отчёты">
         <div>
-          <div class="kpi-title">Новые</div>
+          <div class="kpi-title">Новые инциденты</div>
           <div class="kpi-val" id="kpiNew" style="color: #60a5fa;">${newCount}</div>
         </div>
         <div class="kpi-sub">Требуют первичного анализа</div>
       </button>
       <button class="kpi-card" type="button" data-metric="IN_PROGRESS" title="Показать отчёты в работе">
         <div>
-          <div class="kpi-title">В работе</div>
+          <div class="kpi-title">Активные проблемы</div>
           <div class="kpi-val" id="kpiInProgress" style="color: var(--warning);">${inProgressCount}</div>
         </div>
-        <div class="kpi-sub">Назначены и исследуются</div>
+        <div class="kpi-sub">В процессе исследования</div>
+      </button>
+      <button class="kpi-card" type="button" data-metric="LIVE" data-filter="category:LIVE" title="Показать инциденты Live / DVR">
+        <div>
+          <div class="kpi-title">Live / DVR</div>
+          <div class="kpi-val" id="kpiLive" style="color: #38bdf8;">${stats.liveCount ?? 0}</div>
+        </div>
+        <div class="kpi-sub">Сбои прямого эфира и seek</div>
+      </button>
+      <button class="kpi-card" type="button" data-metric="TRANSLATION" data-filter="category:TRANSLATION" title="Показать инциденты перевода">
+        <div>
+          <div class="kpi-title">Перевод</div>
+          <div class="kpi-val" id="kpiTranslation" style="color: #c084fc;">${stats.translationCount ?? 0}</div>
+        </div>
+        <div class="kpi-sub">Кэш, VOT сессии, задержки</div>
+      </button>
+      <button class="kpi-card" type="button" data-metric="DOWNLOAD" data-filter="category:DOWNLOAD" title="Показать инциденты загрузок">
+        <div>
+          <div class="kpi-title">Загрузки</div>
+          <div class="kpi-val" id="kpiDownload" style="color: #f59e0b;">${stats.downloadCount ?? 0}</div>
+        </div>
+        <div class="kpi-sub">Упаковка, muxing, диск</div>
+      </button>
+      <button class="kpi-card" type="button" data-metric="NETWORK" data-filter="category:NETWORK" title="Показать сетевые инциденты">
+        <div>
+          <div class="kpi-title">Сеть</div>
+          <div class="kpi-val" id="kpiNetwork" style="color: #2dd4bf;">${stats.networkCount ?? 0}</div>
+        </div>
+        <div class="kpi-sub">Движок, fallback, probe</div>
       </button>
       <button class="kpi-card" type="button" data-metric="attention" title="Показать критические и повторяющиеся проблемы">
         <div>
@@ -862,14 +1277,48 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
       <div class="strip-item" data-metric="7d" title="Отчёты за последние 7 дней">
         <span>За 7 дней:</span> <strong id="kpi7d">${reports7d}</strong>
       </div>
+      <div class="strip-item" data-metric="FIXED_AWAITING_VERIFICATION" title="Исправлено — ждёт проверки в релизе">
+        <span>Ждёт проверки:</span> <strong id="kpiFixedAwaiting">${fixedAwaitingCount}</strong>
+      </div>
+      <div class="strip-item" data-metric="CLOSED" title="Окончательно закрытые инциденты">
+        <span>Закрыто:</span> <strong id="kpiClosed">${closedCount}</strong>
+      </div>
+      <div class="strip-item" data-metric="TRIAGED" title="Разобраны и стоят в очереди бэклога">
+        <span>В очереди:</span> <strong id="kpiTriaged">${triagedCount}</strong>
+      </div>
       <div class="strip-item" data-metric="KNOWN_ISSUE" title="Известные проблемы">
         <span>Известные:</span> <strong id="kpiKnownIssue">${knownIssueCount}</strong>
       </div>
       <div class="strip-item" data-metric="IGNORED_TEST" title="Тестовые и проигнорированные">
         <span>Тест / игнор:</span> <strong id="kpiIgnoredTest">${ignoredTestCount}</strong>
       </div>
+      ${otherCount > 0 ? `<div class="strip-item" data-metric="OTHER" title="Нестандартные статусы"><span>Прочие:</span> <strong id="kpiOther">${otherCount}</strong></div>` : ""}
       <div class="strip-item" data-metric="all" title="Всего отчётов в базе">
         <span>Всего в базе:</span> <strong id="kpiTotal">${totalReports}</strong>
+      </div>
+    </div>
+
+    <!-- Attention Cards (Operations Dashboard 3.0) -->
+    <div class="attention-grid">
+      <div class="attention-card" data-attention="live-seek" title="Фильтровать: Live seek recovery">
+        <span class="attention-card-title">Live seek recovery</span>
+        <span class="attention-card-desc">Восстановление позиции за пределами окна</span>
+      </div>
+      <div class="attention-card" data-attention="translation-slow" title="Фильтровать: Translation startup >60s">
+        <span class="attention-card-title">Translation startup &gt;60s</span>
+        <span class="attention-card-desc">Длительное ожидание генерации дорожки</span>
+      </div>
+      <div class="attention-card" data-attention="download-packaging" title="Фильтровать: Download packaging >120s">
+        <span class="attention-card-title">Download packaging &gt;120s</span>
+        <span class="attention-card-desc">Узкое место этапа упаковки MKV</span>
+      </div>
+      <div class="attention-card" data-attention="network-fallback" title="Фильтровать: Network engine fallback">
+        <span class="attention-card-title">Network fallback</span>
+        <span class="attention-card-desc">Переключение OkHttp ↔ Cronet</span>
+      </div>
+      <div class="attention-card" data-attention="thumbnail-failures" title="Фильтровать: Thumbnail failures">
+        <span class="attention-card-title">Thumbnail failures</span>
+        <span class="attention-card-desc">Сбои загрузки обложек и постеров</span>
       </div>
     </div>
   </div>
@@ -877,12 +1326,48 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
   <!-- Navigation Tabs -->
   <div class="nav-tabs">
     <button class="nav-tab active" id="tabBtnReports" data-tab="reports">Все отчёты (${reports.length})</button>
-    <button class="nav-tab" id="tabBtnIssues" data-tab="issues">Частые проблемы (${groupedIssues.length})</button>
+    <button class="nav-tab" id="tabBtnIssues" data-tab="issues">Частые проблемы${groupedIssues.length > 0 ? ` (${groupedIssues.length})` : ''}</button>
     <button class="nav-tab" id="tabBtnStats" data-tab="metrics" data-tab-name="metrics">Сводка и метрики</button>
+    <button class="nav-tab" id="tabBtnDevices" data-tab="devices">Устройства</button>
+    <button class="nav-tab" id="tabBtnAnalytics" data-tab="analytics">Аналитика</button>
   </div>
 
   <!-- VIEW 1: ВСЕ ОТЧЁТЫ -->
   <div id="viewReports">
+    <!-- Batch Action Floating Toolbar -->
+    <div id="batchActionBar" class="batch-action-bar" style="display: none;">
+      <div class="batch-bar-content">
+        <span class="batch-selected-label">Выбрано отчётов: <strong id="batchSelectedCount">0</strong></span>
+        <div class="batch-actions-group">
+          <select id="batchStatusSelect" class="filter-input-sm">
+            <option value="">Сменить статус...</option>
+            <option value="NEW">Новый (NEW)</option>
+            <option value="INVESTIGATING">В работе (INVESTIGATING)</option>
+            <option value="FIXED_PENDING_VERIFICATION">Исправлено (Ожидает)</option>
+            <option value="RESOLVED">Решено (RESOLVED)</option>
+            <option value="IGNORED">Игнорировать (IGNORED)</option>
+          </select>
+          <button class="btn btn-sm btn-primary" id="batchApplyStatusBtn">Применить</button>
+          <button class="btn btn-sm btn-secondary" id="batchAddNoteBtn">Добавить заметку</button>
+          <button class="btn btn-sm btn-secondary" id="batchDownloadSelectedZipBtn">📦 Скачать ZIP выбранных</button>
+          <button class="btn btn-sm" id="batchClearSelectionBtn" title="Снять выбор">✕</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Category Chips (Operations Dashboard 3.0) -->
+    <div class="category-chips" id="categoryChips">
+      <button class="category-chip active" type="button" data-chip-category="">ALL</button>
+      <button class="category-chip" type="button" data-chip-category="LIVE">LIVE</button>
+      <button class="category-chip" type="button" data-chip-category="TRANSLATION">TRANSLATION</button>
+      <button class="category-chip" type="button" data-chip-category="DOWNLOAD">DOWNLOAD</button>
+      <button class="category-chip" type="button" data-chip-category="NETWORK">NETWORK</button>
+      <button class="category-chip" type="button" data-chip-category="PLAYER">PLAYER</button>
+      <button class="category-chip" type="button" data-chip-category="OTA">OTA</button>
+      <button class="category-chip" type="button" data-chip-category="BACKGROUND">BACKGROUND</button>
+      <button class="category-chip" type="button" data-chip-category="IMAGE">IMAGE</button>
+    </div>
+
     <div class="toolbar-container">
       <div class="toolbar-main">
         <div class="search-wrapper">
@@ -899,13 +1384,21 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
         <select id="filterStatus" class="select-filter" aria-label="Статус">
           <option value="">Все статусы</option>
           <option value="NEW">Новый</option>
-          <option value="IN_PROGRESS">В работе</option>
-          <option value="NEEDS_INFO">Нужны данные</option>
-          <option value="FIXED_PENDING_VERIFICATION">Исправлено — ждёт проверки</option>
-          <option value="CLOSED">Закрыто</option>
+          <option value="INVESTIGATING">В работе</option>
+          <option value="TRIAGED">В очереди / Разобран</option>
+          <option value="FIXED_AWAITING_VERIFICATION">Исправлено — ждёт проверки</option>
+          <option value="KNOWN_LIMITATION">Известное ограничение</option>
+          <option value="IGNORED">Игнорируется</option>
+          <option value="FIXED_PENDING_VERIFICATION">Исправлено (легаси)</option>
           <option value="RESOLVED">Решено</option>
-          <option value="KNOWN_ISSUE">Известная проблема</option>
           <option value="IGNORED_TEST">Тест / игнор</option>
+          <option value="ROOT_CAUSE_FOUND">Причина найдена</option>
+          <option value="FIX_IMPLEMENTED">Исправлено в коде</option>
+          <option value="TESTING">На проверке</option>
+          <option value="VERIFIED">Исправлено — подтверждено</option>
+          <option value="REGRESSION">Повторная ошибка</option>
+          <option value="CLOSED">Закрыто</option>
+          <option value="KNOWN_ISSUE">Известная проблема</option>
         </select>
 
         <select id="filterCategory" class="select-filter" aria-label="Категория">
@@ -934,6 +1427,9 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
 
         <button class="btn btn-outline" id="resetFiltersBtn" type="button" style="display: none;">
           <span>Сбросить</span>
+        </button>
+        <button class="btn btn-success" id="downloadAllActiveZipBtn" type="button" title="Скачать все новые и в работе диагностические отчёты (ZIP)">
+          <span>📦 Скачать все новые и в работе (ZIP)</span>
         </button>
       </div>
 
@@ -1012,7 +1508,7 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
               ${r.error_category ? `<span class="tag tag-error">${escapeHtml(r.error_category)}</span>` : '<span style="color: var(--text-muted);">-</span>'}
               ${r.error_signature ? `<small style="display:block;color:var(--text-dim);font-family:monospace;font-size:11px;">${escapeHtml(r.error_signature)}</small>` : ''}
             </td>
-            <td><select class="status-select" data-status="${normStatus}" aria-label="Статус отчёта ${escapeHtml(r.report_id)}">${Object.entries(STATUS_LABELS).map(([key,label]) => `<option value="${key}" ${key === normStatus ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select></td>
+            <td><select class="status-select" data-status="${normStatus}" aria-label="Статус отчёта ${escapeHtml(r.report_id)}">${(CANONICAL_STATUSES.includes(normStatus) ? CANONICAL_STATUSES : [normStatus, ...CANONICAL_STATUSES]).map(key => `<option value="${escapeHtml(key)}" ${key === normStatus ? 'selected' : ''}>${escapeHtml(STATUS_LABELS[key] || key)}</option>`).join('')}</select></td>
             <td style="white-space: nowrap;">
               <button class="btn btn-primary btn-open-report" data-action="open-report" data-report-id="${escapeHtml(r.report_id)}" style="margin-right: 4px;">Открыть</button>
               <button class="btn" data-action="quick-note" data-report-id="${escapeHtml(r.report_id)}">Заметка</button>
@@ -1081,7 +1577,7 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
               <button class="btn" data-action="filter-signature" data-signature="${escapeHtml(i.error_signature || '')}">В отчёты</button>
             </td>
             <td>
-              <select class="select-filter issue-status" aria-label="Статус проблемы">${Object.entries(STATUS_LABELS).map(([key,label]) => `<option value="${key}" ${key === i.issue_status ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('')}</select>
+              <select class="select-filter issue-status" aria-label="Статус проблемы">${PRIMARY_STATUSES.map(key => `<option value="${key}" ${key === i.issue_status ? 'selected' : ''}>${escapeHtml(STATUS_LABELS[key])}</option>`).join('')}</select>
               <input class="search-input issue-version" aria-label="Версия исправления" placeholder="Версия" value="${escapeHtml(i.fixed_in_version || '')}" style="min-width:100px;width:110px">
               <input class="search-input issue-patch" aria-label="Патч" placeholder="Patch" value="${escapeHtml(i.fix_patch || '')}" style="min-width:85px;width:90px">
               <input class="search-input issue-commit" aria-label="Коммит" placeholder="Commit" value="${escapeHtml(i.fix_commit || '')}" style="min-width:95px;width:100px">
@@ -1148,6 +1644,84 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
     </div>
   </div>
 
+  
+  <!-- VIEW 4: УСТРОЙСТВА И УСТАНОВКИ -->
+  <div id="viewDevices" style="display: none;">
+    <div class="section-card" style="margin-bottom: 20px;">
+      <div class="filter-bar" style="margin-bottom: 0;">
+        <input type="text" id="deviceSearchInput" placeholder="🔍 Поиск по Installation ID, модели, производителю, версии..." class="filter-input" style="flex: 1;" />
+        <button class="btn btn-secondary" id="refreshDevicesBtn">Обновить устройства</button>
+      </div>
+    </div>
+    <div id="devicesSummaryKpis" class="kpi-primary-grid" style="margin-bottom: 20px;">
+      <!-- Dynamic Devices KPIs -->
+    </div>
+    <div id="devicesListContainer">
+      <div style="text-align: center; padding: 40px; color: var(--text-muted);">Загрузка списка устройств...</div>
+    </div>
+  </div>
+
+  <!-- VIEW 5: LIVE ADMIN ANALYTICS DASHBOARD -->
+  <div id="viewAnalytics" style="display: none;">
+    <!-- Period Selector Bar -->
+    <div class="section-card" style="margin-bottom: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+        <div style="font-size: 15px; font-weight: 600; color: var(--text-bright);">Период аналитики:</div>
+        <div class="analytics-period-selector" id="analyticsPeriodSelector" style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button class="btn btn-sm analytics-period-btn" data-period="1d">1 день</button>
+          <button class="btn btn-sm analytics-period-btn" data-period="3d">3 дня</button>
+          <button class="btn btn-sm analytics-period-btn active" data-period="7d">7 дней</button>
+          <button class="btn btn-sm analytics-period-btn" data-period="30d">30 дней</button>
+          <button class="btn btn-sm analytics-period-btn" data-period="90d">90 дней</button>
+          <button class="btn btn-sm analytics-period-btn" data-period="all">Всё время</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Analytics KPIs -->
+    <div class="kpi-primary-grid" id="analyticsKpisContainer" style="margin-bottom: 24px;">
+      <!-- Dynamic Analytics KPIs -->
+    </div>
+
+    <!-- Analytics Charts Grid -->
+    <div class="grid-2" style="margin-bottom: 24px;">
+      <div class="section-card">
+        <div class="section-title">Динамика активных установок</div>
+        <div id="chartActiveTimeline" style="min-height: 220px; display: flex; align-items: center; justify-content: center;">
+          <div style="color: var(--text-muted);">Построение графика...</div>
+        </div>
+      </div>
+      <div class="section-card">
+        <div class="section-title">Новые установки за период</div>
+        <div id="chartNewTimeline" style="min-height: 220px; display: flex; align-items: center; justify-content: center;">
+          <div style="color: var(--text-muted);">Построение графика...</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom: 24px;">
+      <div class="section-card">
+        <div class="section-title">Распределение по версиям VOX</div>
+        <div id="chartVersionDist" style="min-height: 200px;"></div>
+      </div>
+      <div class="section-card">
+        <div class="section-title">Категории ошибок и сбоев</div>
+        <div id="chartErrorDist" style="min-height: 200px;"></div>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom: 24px;">
+      <div class="section-card">
+        <div class="section-title">Топ моделей устройств</div>
+        <div id="chartModelDist" style="min-height: 200px;"></div>
+      </div>
+      <div class="section-card">
+        <div class="section-title">Распределение по Android API</div>
+        <div id="chartApiDist" style="min-height: 200px;"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: ДЕТАЛИ ОТЧЁТА (SIDE DRAWER) -->
   <div id="modalOverlay" class="modal-overlay" role="presentation">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
@@ -1168,15 +1742,29 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
                 <label for="detailStatusSelect" style="font-size: 12px; font-weight: 600; text-transform: uppercase; color: var(--text-muted);">Статус:</label>
                 <select id="detailStatusSelect" class="select-filter" style="font-weight: 600;">
                   <option value="NEW">Новый</option>
-                  <option value="IN_PROGRESS">В работе</option>
-                  <option value="NEEDS_INFO">Нужны данные</option>
-                  <option value="FIXED_PENDING_VERIFICATION">Исправлено — ждёт проверки</option>
-                  <option value="CLOSED">Закрыто</option>
+                  <option value="INVESTIGATING">В работе</option>
+                  <option value="ROOT_CAUSE_FOUND">Причина найдена</option>
+                  <option value="FIX_IMPLEMENTED">Исправлено в коде</option>
+                  <option value="TESTING">На проверке</option>
+                  <option value="FIXED_AWAITING_VERIFICATION">Исправлено — ждёт проверки</option>
+                  <option value="VERIFIED">Исправлено — подтверждено</option>
+                  <option value="REGRESSION">Повторная ошибка</option>
+                  <option value="KNOWN_LIMITATION">Известное ограничение</option>
+                  <option value="IGNORED">Игнорируется</option>
+                  <option value="FIXED_PENDING_VERIFICATION">Исправлено — ждёт проверки (Legacy)</option>
                   <option value="RESOLVED">Решено</option>
-                  <option value="KNOWN_ISSUE">Известная проблема</option>
                   <option value="IGNORED_TEST">Тест / игнор</option>
+                  <option value="IN_PROGRESS">В работе (Legacy)</option>
+                  <option value="NEEDS_INFO">Нужны данные</option>
+                  <option value="CLOSED">Закрыто</option>
+                  <option value="KNOWN_ISSUE">Известная проблема</option>
                 </select>
                 <button class="btn btn-primary" id="detailSaveBtn" data-action="save-detail-ops">Сохранить</button>
+              </div>
+              <div style="display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap;">
+                <button class="btn btn-sm" id="btnQuickInProgress" data-action="quick-in-progress" title="Взять в работу">▶ В работу</button>
+                <button class="btn btn-sm" id="btnQuickFixed" data-action="quick-fixed" title="Отметить как исправленное">✓ Исправлено</button>
+                <button class="btn btn-sm" id="btnQuickResolved" data-action="quick-resolved" title="Отметить как решённое">★ Решено</button>
               </div>
               <label for="detailNotesText" style="font-size: 11px; font-weight: 600; color: var(--text-muted); display: block; margin-bottom: 4px; text-transform: uppercase;">Заметка разработчика:</label>
               <textarea id="detailNotesText" class="notes-textarea" style="min-height: 52px;" placeholder="Причина сбоя, ссылка на PR, фикс или пояснение..."></textarea>
@@ -1184,18 +1772,25 @@ export function renderAdminHtml(reports = [], stats = {}, groupedIssues = []) {
             <div style="display: flex; flex-direction: column; gap: 6px; min-width: 170px;">
               <span style="font-size: 11px; text-transform: uppercase; color: var(--text-muted); font-weight: 600;">Действия:</span>
               <button class="btn btn-sm" id="detailDownloadJsonBtn" data-action="download-json">💾 Скачать JSON</button>
-              <button class="btn btn-sm" id="detailCopyMdBtn" data-action="copy-markdown">📋 Скопировать MD</button>
+              <button class="btn btn-sm" id="detailCopyTechBtn" data-action="copy-technical-summary">📋 Тех. резюме</button>
+              <button class="btn btn-sm" id="detailCopyAgBtn" data-action="copy-antigravity-summary">📋 Antigravity</button>
+              <button class="btn btn-sm" id="detailCopyMdBtn" data-action="copy-markdown">📋 GitHub Issue</button>
               <button class="btn btn-sm btn-danger" id="detailDeleteBtn" data-action="delete-report">🗑️ Удалить отчёт</button>
             </div>
           </div>
         </div>
 
         <div class="modal-tabs">
-          <button class="modal-tab-btn active" id="mTabBtnOverview" data-modal-tab="overview">Общее</button>
+          <button class="modal-tab-btn active" id="mTabBtnOverview" data-modal-tab="overview">Обзор</button>
+          <button class="modal-tab-btn" id="mTabBtnTimeline" data-modal-tab="timeline">Timeline</button>
+          <button class="modal-tab-btn" id="mTabBtnNetwork" data-modal-tab="network">Сеть</button>
+          <button class="modal-tab-btn" id="mTabBtnPlayer" data-modal-tab="player">Плеер</button>
+          <button class="modal-tab-btn" id="mTabBtnTranslation" data-modal-tab="translation">Перевод</button>
+          <button class="modal-tab-btn" id="mTabBtnDownloads" data-modal-tab="downloads">Downloads</button>
+          <button class="modal-tab-btn" id="mTabBtnDevice" data-modal-tab="device">Устройство</button>
           <button class="modal-tab-btn" id="mTabBtnCodecs" data-modal-tab="codecs">Кодеки</button>
-          <button class="modal-tab-btn" id="mTabBtnTimeline" data-modal-tab="timeline">События</button>
           <button class="modal-tab-btn" id="mTabBtnOps" data-modal-tab="ops">Разработчик</button>
-          <button class="modal-tab-btn" id="mTabBtnRaw" data-modal-tab="raw">Тех. JSON</button>
+          <button class="modal-tab-btn" id="mTabBtnRaw" data-modal-tab="raw">Raw JSON</button>
         </div>
 
         <div id="modalContent">

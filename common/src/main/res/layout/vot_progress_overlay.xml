@@ -1,72 +1,109 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/vot_progress_root"
-    android:layout_width="wrap_content"
-    android:layout_height="wrap_content"
-    android:orientation="horizontal"
-    android:gravity="center_vertical"
+    android:layout_width="@dimen/vot_overlay_wide_width"
+    android:layout_height="@dimen/vot_overlay_height"
+    android:layout_gravity="end|bottom"
     android:background="@drawable/bg_vot_progress_overlay"
-    android:paddingStart="16dp"
-    android:paddingEnd="18dp"
-    android:paddingTop="9dp"
-    android:paddingBottom="9dp"
+    android:clipChildren="false"
+    android:clipToPadding="false"
+    android:clickable="false"
     android:elevation="8dp"
     android:focusable="false"
-    android:clickable="false">
-
-    <ProgressBar
-        android:id="@+id/vot_progress_spinner"
-        style="?android:attr/progressBarStyleSmall"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:layout_gravity="center_vertical"
-        android:indeterminate="true"
-        android:indeterminateTint="@color/vox_accent" />
-
-    <ImageView
-        android:id="@+id/vot_progress_icon"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:layout_gravity="center_vertical"
-        android:visibility="gone"
-        android:contentDescription="@null" />
+    android:importantForAccessibility="no">
 
     <LinearLayout
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical"
-        android:layout_marginStart="12dp"
-        android:orientation="vertical">
+        android:id="@+id/vot_progress_expanded_container"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="@dimen/vot_overlay_inner_padding"
+        android:paddingEnd="@dimen/vot_overlay_inner_padding">
+
+        <ProgressBar
+            android:id="@+id/vot_progress_spinner"
+            style="?android:attr/progressBarStyleSmall"
+            android:layout_width="@dimen/vot_overlay_icon_size"
+            android:layout_height="@dimen/vot_overlay_icon_size"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/vot_hud_primary_accent"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/vot_progress_icon"
+            android:layout_width="@dimen/vot_overlay_icon_size"
+            android:layout_height="@dimen/vot_overlay_icon_size"
+            android:scaleType="fitCenter"
+            android:contentDescription="@null"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/vot_progress_text_container"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/vot_overlay_gap"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/vot_progress_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:lineSpacingExtra="2dp"
+                android:maxLines="2"
+                android:textColor="@color/vot_hud_primary_text"
+                android:textSize="16sp" />
+
+            <TextView
+                android:id="@+id/vot_progress_subtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif"
+                android:maxLines="1"
+                android:textColor="@color/vot_hud_secondary_text"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <TextView
-            android:id="@+id/vot_progress_text"
+            android:id="@+id/vot_progress_timer"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:textColor="@color/vox_text_primary"
-            android:textSize="14sp"
             android:fontFamily="sans-serif-medium"
-            android:singleLine="true" />
-
-        <TextView
-            android:id="@+id/vot_progress_subtitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
-            android:textColor="@color/vox_text_secondary"
-            android:textSize="11sp"
-            android:fontFamily="sans-serif"
-            android:singleLine="true" />
+            android:textColor="@color/vot_hud_primary_accent"
+            android:textSize="14sp"
+            android:visibility="gone" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/vot_progress_timer"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="center_vertical"
-        android:layout_marginStart="14dp"
-        android:textColor="@color/vox_accent"
-        android:textSize="14sp"
-        android:fontFamily="sans-serif-medium"
-        android:singleLine="true" />
+    <com.liskovsoft.smartyoutubetv2.common.vot.VotProgressRingView
+        android:id="@+id/vot_progress_ring"
+        android:layout_width="@dimen/vot_overlay_circle_size"
+        android:layout_height="@dimen/vot_overlay_circle_size"
+        android:layout_gravity="center"
+        android:visibility="gone" />
 
-</LinearLayout>
+    <!-- Compatibility ids retained for old callers; these are not a second visual. -->
+    <FrameLayout
+        android:id="@+id/vot_progress_compact_container"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone" />
+    <ProgressBar
+        android:id="@+id/vot_progress_compact_spinner"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone" />
+    <ImageView
+        android:id="@+id/vot_progress_compact_icon"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone" />
+    <TextView
+        android:id="@+id/vot_progress_compact_percent"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone" />
+</FrameLayout>

@@ -373,7 +373,7 @@ public class YandexVotOrchestratorTest {
         testExecutor.runAllScheduled();
 
         assertEquals(2, fakeApi.getCallCount());
-        assertFalse(fakeApi.isLastFirstRequest()); // Second request must have firstRequest=false
+        assertTrue(fakeApi.isLastFirstRequest()); // Yandex /video-translation/translate requires firstRequest=true (tag 5) on every poll
 
         YandexVotState finalState = orchestrator.getCurrentState();
         assertEquals(YandexVotState.Status.READY, finalState.getStatus());
@@ -444,9 +444,55 @@ public class YandexVotOrchestratorTest {
 
         orchestrator.startTranslation(params);
 
+        // First call failed with lively_unavailable; orchestrator retried with useLiveVoices = false
+        assertEquals(2, fakeApi.getCallCount());
+        assertFalse(fakeApi.isLastUseLiveVoices());
+
         YandexVotState state = orchestrator.getCurrentState();
         assertEquals(YandexVotState.Status.ERROR, state.getStatus());
         assertEquals("lively_unavailable", state.getErrorCategory());
+    }
+
+    @Test
+    public void test5c_LivelyVoiceFallbackSuccess() {
+        final YandexVotApiClient.TranslationResult livelyFail = new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FAILED,
+                null,
+                0,
+                null,
+                "Для этого видео доступна только обычная озвучка"
+        );
+        final YandexVotApiClient.TranslationResult standardSuccess = new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FINISHED,
+                "https://example.com/standard_audio.mp3",
+                0,
+                "trans_fallback",
+                null
+        );
+
+        fakeApi.setOnCallAction(new Runnable() {
+            @Override
+            public void run() {
+                if (fakeApi.getCallCount() == 1) {
+                    fakeApi.setResponse(livelyFail);
+                } else {
+                    fakeApi.setResponse(standardSuccess);
+                }
+            }
+        });
+        fakeApi.setResponse(livelyFail);
+
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_fallback", "https://youtube.com/watch?v=vid_fallback", 300.0, "en", "ru", "Title", true, "token123"
+        );
+
+        orchestrator.startTranslation(params);
+
+        assertEquals(2, fakeApi.getCallCount());
+        assertFalse(fakeApi.isLastUseLiveVoices());
+        YandexVotState state = orchestrator.getCurrentState();
+        assertEquals(YandexVotState.Status.READY, state.getStatus());
+        assertEquals("https://example.com/standard_audio.mp3", state.getAudioUrl());
     }
 
     @Test
@@ -667,7 +713,11 @@ public class YandexVotOrchestratorTest {
                 "https://example.com/lively_audio.mp3",
                 0,
                 "trans_lively_meta",
-                null
+                null,
+                null,
+                false,
+                null,
+                Boolean.TRUE
         ));
 
         YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
@@ -711,5 +761,142 @@ public class YandexVotOrchestratorTest {
         assertEquals("vid_upload", state.getVideoId());
         assertEquals("https://youtube.com/watch?v=vid_upload", state.getVideoUrl());
         assertNull(state.getAudioUrl());
+    }
+
+    @Test
+    public void test15_WaitingPollBoundedByMaxCountAndTransitionsToTimeoutError() {
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_WAITING,
+                null,
+                5,
+                "trans_timeout_test",
+                null
+        ));
+
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_timeout", "https://youtube.com/watch?v=vid_timeout", 120.0, "en", "ru", "Timeout Test", false, null
+        );
+
+        orchestrator.startTranslation(params);
+
+        // Run polls up to limit
+        for (int i = 0; i < YandexVotOrchestrator.MAX_WAITING_POLL_COUNT; i++) {
+            assertEquals(YandexVotState.Status.WAITING, orchestrator.getCurrentState().getStatus());
+            testExecutor.runAllScheduled();
+        }
+
+        // On exceeding the maximum poll count, orchestrator must transition to ERROR state
+        assertEquals(YandexVotState.Status.ERROR, orchestrator.getCurrentState().getStatus());
+        assertEquals("timeout", orchestrator.getCurrentState().getErrorCategory());
+        assertTrue(orchestrator.getCurrentState().getErrorMessage().contains("Превышено время ожидания"));
+    }
+
+    @Test
+    public void test16_AttachToExistingJobAndPollsSendFirstRequestTrue() {
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FINISHED,
+                "https://example.com/attached_audio.mp3",
+                0,
+                "trans_attached_16",
+                null
+        ));
+
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_attach", "https://youtube.com/watch?v=vid_attach", 180.0, "en", "ru", "Attach Test", false, null
+        );
+
+        orchestrator.attachToExistingJob(params, "trans_attached_16", 0);
+        testExecutor.runAllScheduled();
+
+        assertEquals(1, fakeApi.getCallCount());
+        assertTrue("attachToExistingJob poll must send firstRequest=true to avoid HTTP 400", fakeApi.isLastFirstRequest());
+        assertEquals(YandexVotState.Status.READY, orchestrator.getCurrentState().getStatus());
+    }
+
+    @Test
+    public void test17_AbsentServerField10MustNotFabricateReceivedLively() {
+        // Legacy/5-arg TranslationResult has no server field 10 (isLivelyVoice == null)
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FINISHED,
+                "https://example.com/unknown_voice.mp3",
+                0,
+                "trans_absent_f10",
+                null
+        ));
+
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_f10_absent", "https://youtube.com/watch?v=vid_f10_absent", 120.0, "en", "ru", "F10 Absent", true, "oauth_tok"
+        );
+
+        orchestrator.startTranslation(params);
+
+        YandexVotState state = orchestrator.getCurrentState();
+        assertEquals(YandexVotState.Status.READY, state.getStatus());
+        assertTrue(state.isRequestedLively());
+        assertEquals(YandexVotState.VoiceType.UNKNOWN, state.getReceivedVoiceType());
+        assertNull(state.getReceivedLivelyVoice());
+        assertFalse("Absent server field 10 must NOT fabricate receivedLively=true", state.isReceivedLively());
+    }
+
+    @Test
+    public void test18_ServerDowngradeStandardReturnsStandardVoiceType() {
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FINISHED,
+                "https://example.com/standard_downgraded.mp3",
+                0, "trans_std_down", null, null, false, "en", Boolean.FALSE
+        ));
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_down", "https://youtube.com/watch?v=vid_down", 120.0, "en", "ru", "Downgrade", true, "oauth_tok"
+        );
+        orchestrator.startTranslation(params);
+        YandexVotState state = orchestrator.getCurrentState();
+        assertEquals(YandexVotState.Status.READY, state.getStatus());
+        assertTrue(state.isRequestedLively());
+        assertEquals(YandexVotState.VoiceType.STANDARD, state.getReceivedVoiceType());
+        assertEquals(Boolean.FALSE, state.getReceivedLivelyVoice());
+        assertFalse(state.isReceivedLively());
+    }
+
+    @Test
+    public void test19_ServerConfirmedLivelyAndMismatchSemantics() {
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_PART_CONTENT,
+                "https://example.com/lively_part.mp3",
+                0, "trans_part_lively", null, null, false, "en", Boolean.TRUE
+        ));
+        YandexVotOrchestrator.RequestParams stdParams = new YandexVotOrchestrator.RequestParams(
+                "vid_mismatch", "https://youtube.com/watch?v=vid_mismatch", 120.0, "en", "ru", "Mismatch", false, null
+        );
+        orchestrator.startTranslation(stdParams);
+        YandexVotState state = orchestrator.getCurrentState();
+        assertEquals(YandexVotState.Status.READY, state.getStatus());
+        assertFalse(state.isRequestedLively());
+        assertEquals(YandexVotState.VoiceType.LIVELY, state.getReceivedVoiceType());
+        assertEquals(Boolean.TRUE, state.getReceivedLivelyVoice());
+        assertTrue(state.isReceivedLively());
+    }
+
+    @Test
+    public void test20_PollToReadyPreservesServerVoiceTypeAndIntermediateUnknown() {
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_WAITING, null, 3, "trans_poll_v", null
+        ));
+        YandexVotOrchestrator.RequestParams params = new YandexVotOrchestrator.RequestParams(
+                "vid_poll_v", "https://youtube.com/watch?v=vid_poll_v", 120.0, "en", "ru", "Poll", true, "oauth_tok"
+        );
+        orchestrator.startTranslation(params);
+        assertEquals(YandexVotState.Status.WAITING, orchestrator.getCurrentState().getStatus());
+        assertEquals(YandexVotState.VoiceType.UNKNOWN, orchestrator.getCurrentState().getReceivedVoiceType());
+
+        fakeApi.setResponse(new YandexVotApiClient.TranslationResult(
+                YandexVotApiClient.STATUS_FINISHED,
+                "https://example.com/poll_std.mp3",
+                0, "trans_poll_v", null, null, false, "en", Boolean.FALSE
+        ));
+        testExecutor.runAllScheduled();
+        YandexVotState finalState = orchestrator.getCurrentState();
+        assertEquals(YandexVotState.Status.READY, finalState.getStatus());
+        assertEquals(YandexVotState.VoiceType.STANDARD, finalState.getReceivedVoiceType());
+        assertFalse(finalState.isReceivedLively());
     }
 }

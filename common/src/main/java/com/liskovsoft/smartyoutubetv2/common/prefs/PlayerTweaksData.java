@@ -16,6 +16,11 @@ public class PlayerTweaksData implements ProfileChangeListener {
     public static final int PLAYER_DATA_SOURCE_DEFAULT = 0;
     public static final int PLAYER_DATA_SOURCE_OKHTTP = 1;
     public static final int PLAYER_DATA_SOURCE_CRONET = 2;
+    public static final int VIDEO_TRANSPORT_AUTO = 0;
+    public static final int PLAYER_ENGINE_LEGACY = 0;
+    public static final int PLAYER_ENGINE_MEDIA3 = 1;
+    public static final int VIDEO_TRANSPORT_DASH = 1;
+    public static final int VIDEO_TRANSPORT_SABR = 2;
     public static final int PLAYER_BUTTON_VIDEO_ZOOM = 1;
     public static final int PLAYER_BUTTON_SEARCH = 1 << 1;
     public static final int PLAYER_BUTTON_PIP = 1 << 2;
@@ -88,6 +93,9 @@ public class PlayerTweaksData implements ProfileChangeListener {
     private boolean mIsLongSpeedListEnabled;
     private boolean mIsExtraLongSpeedListEnabled;
     private int mPlayerDataSource;
+    private int mVideoTransportPreference = VIDEO_TRANSPORT_AUTO;
+    private int mRuntimeFallbackEngine = -1;
+    private int mPlayerEngine = PLAYER_ENGINE_LEGACY;
     private boolean mUnlockAllFormats;
     private boolean mIsBufferOnStreamsDisabled;
     private boolean mIsSectionPlaylistEnabled;
@@ -107,12 +115,14 @@ public class PlayerTweaksData implements ProfileChangeListener {
     private boolean mIsQuickSkipShortsAltEnabled;
     private boolean mIsQuickSkipVideosEnabled;
     private boolean mIsQuickSkipVideosAltEnabled;
+    private boolean mIsQuickSkipChaptersEnabled;
     private boolean mIsOculusQuestFixEnabled;
     private boolean mIsAudioFocusEnabled;
     private boolean mIsNetworkErrorFixingDisabled;
     private boolean mIsDontResizeVideoToFitDialogEnabled;
     private boolean mIsSuggestionsHorizontallyScrolled;
     private boolean mIsQueueRespectsPlaybackMode;
+    private boolean mIsLiveEdgeEnabled;
     private final Runnable mPersistDataInt = this::persistDataInt;
 
     private PlayerTweaksData(Context context) {
@@ -314,6 +324,28 @@ public class PlayerTweaksData implements ProfileChangeListener {
         persistData();
     }
 
+    public int getVideoTransportPreference() {
+        return mVideoTransportPreference;
+    }
+
+    public int getPlayerEngine() {
+        return mPlayerEngine == PLAYER_ENGINE_MEDIA3 ? PLAYER_ENGINE_MEDIA3 : PLAYER_ENGINE_LEGACY;
+    }
+
+    public boolean isMedia3ExperimentalSelected() {
+        return getPlayerEngine() == PLAYER_ENGINE_MEDIA3;
+    }
+
+    public void setPlayerEngine(int engine) {
+        mPlayerEngine = (engine == PLAYER_ENGINE_MEDIA3) ? PLAYER_ENGINE_MEDIA3 : PLAYER_ENGINE_LEGACY;
+        persistData();
+    }
+
+    public void setVideoTransportPreference(int preference) {
+        mVideoTransportPreference = preference;
+        persistData();
+    }
+
     public int getPlayerDataSource() {
         return mPlayerDataSource;
     }
@@ -321,6 +353,29 @@ public class PlayerTweaksData implements ProfileChangeListener {
     public void setPlayerDataSource(int dataSource) {
         mPlayerDataSource = dataSource;
         persistData();
+    }
+
+    public boolean isManualEngineSelected() {
+        return mPlayerDataSource == PLAYER_DATA_SOURCE_OKHTTP || mPlayerDataSource == PLAYER_DATA_SOURCE_CRONET;
+    }
+
+    public void setRuntimeFallbackEngine(int engine) {
+        mRuntimeFallbackEngine = engine;
+    }
+
+    public void clearRuntimeFallbackEngine() {
+        mRuntimeFallbackEngine = -1;
+    }
+
+    public int getEffectivePlayerDataSource() {
+        if (mRuntimeFallbackEngine != -1) {
+            return mRuntimeFallbackEngine;
+        }
+        if (mPlayerDataSource == PLAYER_DATA_SOURCE_DEFAULT ||
+                (mPlayerDataSource != PLAYER_DATA_SOURCE_OKHTTP && mPlayerDataSource != PLAYER_DATA_SOURCE_CRONET)) {
+            return Utils.skipCronet() ? PLAYER_DATA_SOURCE_OKHTTP : PLAYER_DATA_SOURCE_CRONET;
+        }
+        return mPlayerDataSource;
     }
 
     public boolean isAltPresetsEnabled() {
@@ -650,9 +705,20 @@ public class PlayerTweaksData implements ProfileChangeListener {
         persistData();
     }
 
+    public boolean isQuickSkipChaptersEnabled() {
+        return mIsQuickSkipChaptersEnabled;
+    }
+
+    public void setQuickSkipChaptersEnabled(boolean enable) {
+        resetDpadUpDownSettings();
+        mIsQuickSkipChaptersEnabled = enable;
+        persistData();
+    }
+
     private void resetQuickSkipVideosSettings() {
         mIsQuickSkipVideosEnabled = false;
         mIsQuickSkipVideosAltEnabled = false;
+        mIsQuickSkipChaptersEnabled = false;
     }
 
     public void resetDpadLeftRightSettings() {
@@ -664,6 +730,7 @@ public class PlayerTweaksData implements ProfileChangeListener {
     public void resetDpadUpDownSettings() {
         mIsQuickSkipShortsAltEnabled = false;
         mIsQuickSkipVideosAltEnabled = false;
+        mIsQuickSkipChaptersEnabled = false;
         persistData();
     }
 
@@ -716,6 +783,15 @@ public class PlayerTweaksData implements ProfileChangeListener {
 
     public void setQueueRespectsPlaybackMode(boolean enable) {
         mIsQueueRespectsPlaybackMode = enable;
+        persistData();
+    }
+
+    public boolean isLiveEdgeEnabled() {
+        return mIsLiveEdgeEnabled;
+    }
+
+    public void setLiveEdgeEnabled(boolean enable) {
+        mIsLiveEdgeEnabled = enable;
         persistData();
     }
 
@@ -772,7 +848,7 @@ public class PlayerTweaksData implements ProfileChangeListener {
         mIsSyncRowButtonIndexEnabled = Helpers.parseBoolean(split, 41, true);
         mIsUnsafeAudioFormatsEnabled = Helpers.parseBoolean(split, 42, true);
         //mIsHighBitrateFormatsEnabled = Helpers.parseBoolean(split, 43, false);
-        mIsLoopShortsEnabled = Helpers.parseBoolean(split, 44, true);
+        mIsLoopShortsEnabled = Helpers.parseBoolean(split, 44, false);
         mIsQuickSkipShortsEnabled = Helpers.parseBoolean(split, 45, true);
         mIsRememberPositionOfLiveVideosEnabled = Helpers.parseBoolean(split, 46, true);
         mIsOculusQuestFixEnabled = Helpers.parseBoolean(split, 47, Utils.isOculusQuest());
@@ -787,10 +863,15 @@ public class PlayerTweaksData implements ProfileChangeListener {
         mIsAudioFocusEnabled = Helpers.parseBoolean(split, 54, true);
         mIsDontResizeVideoToFitDialogEnabled = Helpers.parseBoolean(split, 55, false);
         mIsSuggestionsHorizontallyScrolled = Helpers.parseBoolean(split, 56, false);
-        mIsQuickSkipShortsAltEnabled = Helpers.parseBoolean(split, 57, false);
+        mIsQuickSkipShortsAltEnabled = Helpers.parseBoolean(split, 57, true);
         mIsQuickSkipVideosAltEnabled = Helpers.parseBoolean(split, 58, false);
         mIsAudioTimeStretchingEnabled = Helpers.parseBoolean(split, 59, true);
         mIsQueueRespectsPlaybackMode = Helpers.parseBoolean(split, 60, false);
+        mVideoTransportPreference = Helpers.parseInt(split, 61, VIDEO_TRANSPORT_AUTO);
+        mIsLiveEdgeEnabled = Helpers.parseBoolean(split, 62, false);
+        mIsQuickSkipChaptersEnabled = Helpers.parseBoolean(split, 63, false);
+        int parsedEngine = Helpers.parseInt(split, 64, PLAYER_ENGINE_LEGACY);
+        mPlayerEngine = (parsedEngine == PLAYER_ENGINE_MEDIA3) ? PLAYER_ENGINE_MEDIA3 : PLAYER_ENGINE_LEGACY;
 
         updateDefaultValues();
     }
@@ -818,7 +899,8 @@ public class PlayerTweaksData implements ProfileChangeListener {
                 mIsUnsafeAudioFormatsEnabled, null, mIsLoopShortsEnabled, mIsQuickSkipShortsEnabled, mIsRememberPositionOfLiveVideosEnabled,
                 mIsOculusQuestFixEnabled, null, mIsExtraLongSpeedListEnabled, mIsQuickSkipVideosEnabled, mIsNetworkErrorFixingDisabled, mIsCommentsPlacedLeft,
                 null, mIsAudioFocusEnabled, mIsDontResizeVideoToFitDialogEnabled, mIsSuggestionsHorizontallyScrolled,
-                mIsQuickSkipShortsAltEnabled, mIsQuickSkipVideosAltEnabled, mIsAudioTimeStretchingEnabled, mIsQueueRespectsPlaybackMode
+                mIsQuickSkipShortsAltEnabled, mIsQuickSkipVideosAltEnabled, mIsAudioTimeStretchingEnabled, mIsQueueRespectsPlaybackMode, mVideoTransportPreference,
+                mIsLiveEdgeEnabled, mIsQuickSkipChaptersEnabled, mPlayerEngine
                 ));
     }
 

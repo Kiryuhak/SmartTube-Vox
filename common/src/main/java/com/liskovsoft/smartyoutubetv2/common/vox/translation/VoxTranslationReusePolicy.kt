@@ -10,25 +10,49 @@ object VoxTranslationReusePolicy {
     const val SLOW_STARTUP_THRESHOLD_STANDARD_MS = 5_000L
     const val SLOW_STARTUP_THRESHOLD_LIVE_VOICE_MS = 8_000L
 
-    fun normalizeVideoUrl(rawUrlOrId: String?): String {
-        if (rawUrlOrId.isNullOrBlank()) return ""
+    @JvmStatic
+    fun extractVideoId(rawUrlOrId: String?): String? {
+        if (rawUrlOrId.isNullOrBlank()) return null
         val trimmed = rawUrlOrId.trim()
-        val videoId = when {
-            trimmed.matches(Regex("^[a-zA-Z0-9_-]{11}$")) -> trimmed
-            trimmed.contains("youtu.be/") -> {
-                val after = trimmed.substringAfter("youtu.be/").substringBefore("?").substringBefore("&")
-                if (after.length == 11) after else trimmed
-            }
-            trimmed.contains("v=") -> {
-                val after = trimmed.substringAfter("v=").substringBefore("&")
-                if (after.length == 11) after else trimmed
-            }
-            else -> trimmed
+
+        // 1. Plain Video ID (YouTube IDs are alphanumeric, '-' or '_')
+        if (trimmed.matches(Regex("^[a-zA-Z0-9_-]{6,32}$"))) {
+            return trimmed
         }
-        return if (videoId.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) {
-            "https://www.youtube.com/watch?v=$videoId"
+
+        // 2. youtu.be short link: https://youtu.be/<id>?si=...
+        if (trimmed.contains("youtu.be/")) {
+            val after = trimmed.substringAfter("youtu.be/").substringBefore("?").substringBefore("&").substringBefore("#")
+            val id = after.trimEnd('/').substringBefore("/")
+            if (id.matches(Regex("^[a-zA-Z0-9_-]+$"))) {
+                return id
+            }
+        }
+
+        // 3. /watch, /embed, /shorts, /live, /v, /e path patterns
+        val pathRegex = Regex("/(?:watch|embed|shorts|live|v|e)/([a-zA-Z0-9_-]+)")
+        val match = pathRegex.find(trimmed)
+        if (match != null) {
+            return match.groupValues[1]
+        }
+
+        // 4. Query parameter v= or video_id=
+        val queryRegex = Regex("[?&](?:v|video_id)=([a-zA-Z0-9_-]+)")
+        val queryMatch = queryRegex.find(trimmed)
+        if (queryMatch != null) {
+            return queryMatch.groupValues[1]
+        }
+
+        return null
+    }
+
+    @JvmStatic
+    fun normalizeVideoUrl(rawUrlOrId: String?): String {
+        val videoId = extractVideoId(rawUrlOrId)
+        return if (!videoId.isNullOrBlank()) {
+            "https://youtu.be/$videoId"
         } else {
-            trimmed.substringBefore("?")
+            rawUrlOrId?.trim() ?: ""
         }
     }
 
@@ -39,9 +63,24 @@ object VoxTranslationReusePolicy {
         useLiveVoices: Boolean
     ): String {
         val normalizedUrl = normalizeVideoUrl(videoUrl)
-        val sLang = sourceLang?.trim()?.lowercase() ?: ""
+        val sLang = normalizeSourceLang(sourceLang)
         val tLang = if (!targetLang.isNullOrBlank()) targetLang.trim().lowercase() else DEFAULT_TARGET_LANG
         return "$normalizedUrl|$sLang|$tLang|$useLiveVoices"
+    }
+
+    fun buildFallbackCacheKey(
+        videoUrl: String?,
+        targetLang: String?,
+        useLiveVoices: Boolean
+    ): String {
+        return buildCacheKey(videoUrl, "", targetLang, useLiveVoices)
+    }
+
+    fun normalizeSourceLang(sourceLang: String?): String {
+        if (sourceLang.isNullOrBlank()) return ""
+        val trimmed = sourceLang.trim().lowercase()
+        if (trimmed == "auto" || trimmed == "und") return ""
+        return trimmed.substringBefore("-")
     }
 
     fun isReusable(status: Int, audioUrl: String?): Boolean {
@@ -75,7 +114,11 @@ object VoxTranslationReusePolicy {
             "existing" -> "existing"
             else -> "api"
         }
-        val safeMode = if (mode.contains("live") || mode == "live_voice") "live_voice" else "standard"
+        val safeMode = when {
+            mode.contains("live") || mode == "live_voice" -> "live_voice"
+            mode == "unknown" -> "unknown"
+            else -> "standard"
+        }
         return mapOf(
             "elapsedMs" to Math.max(0L, elapsedMs).toString(),
             "source" to safeSource,

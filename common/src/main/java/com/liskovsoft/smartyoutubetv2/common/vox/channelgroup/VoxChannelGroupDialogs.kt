@@ -329,6 +329,7 @@ object VoxChannelGroupDialogs {
         onUpdated: Runnable? = null
     ) {
         val dialogPresenter = AppDialogPresenter.instance(context)
+        val manager = VoxChannelGroupManager.instance(context)
 
         dialogPresenter.appendSingleButton(
             UiOptionItem.from(
@@ -340,6 +341,33 @@ object VoxChannelGroupDialogs {
                 }
             )
         )
+
+        val isPinned = manager.isGroupPinnedToSidebar(group.id)
+        dialogPresenter.appendCheckedCategory(
+            context.getString(R.string.vox_channel_group_pin_to_sidebar),
+            listOf(
+                UiOptionItem.from(
+                    context.getString(R.string.vox_channel_group_pin_to_sidebar),
+                    { optionItem ->
+                        manager.setGroupPinnedToSidebar(group.id, optionItem.isSelected)
+                        onUpdated?.run()
+                    },
+                    isPinned
+                )
+            )
+        )
+
+        val channelCount = manager.getChannelCountInGroup(group.id)
+        if (channelCount > 1) {
+            dialogPresenter.appendSingleButton(
+                UiOptionItem.from(
+                    context.getString(R.string.vox_channel_group_channel_order),
+                    {
+                        showReorderChannelsDialog(context, group, onUpdated = onUpdated)
+                    }
+                )
+            )
+        }
 
         dialogPresenter.appendSingleButton(
             UiOptionItem.from(
@@ -353,5 +381,92 @@ object VoxChannelGroupDialogs {
         )
 
         dialogPresenter.showDialog(group.name)
+    }
+
+    private fun showReorderChannelsDialog(
+        context: Context,
+        group: VoxChannelGroup,
+        selectedChannelId: String? = null,
+        isRefresh: Boolean = false,
+        onUpdated: Runnable? = null
+    ) {
+        val dialogPresenter = AppDialogPresenter.instance(context)
+        val manager = VoxChannelGroupManager.instance(context)
+        val memberships = manager.getOrderedMembershipsInGroup(group.id)
+
+        if (memberships.isEmpty()) {
+            MessageHelpers.showMessage(context, R.string.vox_channel_group_empty)
+            return
+        }
+
+        val selectedMembership = if (selectedChannelId != null) {
+            memberships.firstOrNull { it.channelId == selectedChannelId }
+        } else null
+
+        // 1. Если канал выбран для перемещения — показываем кнопки перемещения на месте без открытия новых Activity
+        if (selectedMembership != null) {
+            val selectedTitle = selectedMembership.channelTitle ?: selectedMembership.channelId
+            val idx = memberships.indexOf(selectedMembership)
+
+            if (idx > 0) {
+                dialogPresenter.appendSingleButton(
+                    UiOptionItem.from(
+                        "▲ " + context.getString(R.string.vox_channel_group_move_up) + " («$selectedTitle»)",
+                        {
+                            manager.moveChannelUp(group.id, selectedMembership.channelId)
+                            showReorderChannelsDialog(context, group, selectedMembership.channelId, isRefresh = true, onUpdated = onUpdated)
+                        }
+                    )
+                )
+            }
+
+            if (idx < memberships.size - 1) {
+                dialogPresenter.appendSingleButton(
+                    UiOptionItem.from(
+                        "▼ " + context.getString(R.string.vox_channel_group_move_down) + " («$selectedTitle»)",
+                        {
+                            manager.moveChannelDown(group.id, selectedMembership.channelId)
+                            showReorderChannelsDialog(context, group, selectedMembership.channelId, isRefresh = true, onUpdated = onUpdated)
+                        }
+                    )
+                )
+            }
+
+            dialogPresenter.appendSingleButton(
+                UiOptionItem.from(
+                    context.getString(R.string.msg_done),
+                    {
+                        showReorderChannelsDialog(context, group, null, isRefresh = true, onUpdated = onUpdated)
+                    }
+                )
+            )
+        }
+
+        // 2. Список каналов с порядковыми номерами и маркером выбора
+        for ((index, membership) in memberships.withIndex()) {
+            val title = membership.channelTitle ?: membership.channelId
+            val isCurrentSelected = membership.channelId == selectedChannelId
+            val itemTitle = "${index + 1}. $title" + (if (isCurrentSelected) " ◄" else "")
+            dialogPresenter.appendSingleButton(
+                UiOptionItem.from(
+                    itemTitle,
+                    {
+                        val nextSelection = if (isCurrentSelected) null else membership.channelId
+                        showReorderChannelsDialog(context, group, nextSelection, isRefresh = true, onUpdated = onUpdated)
+                    }
+                )
+            )
+        }
+
+        dialogPresenter.setOnFinish {
+            onUpdated?.run()
+        }
+
+        val dialogTitle = context.getString(R.string.vox_channel_group_channel_order)
+        if (isRefresh) {
+            dialogPresenter.refreshDialog(dialogTitle)
+        } else {
+            dialogPresenter.showDialog(dialogTitle)
+        }
     }
 }

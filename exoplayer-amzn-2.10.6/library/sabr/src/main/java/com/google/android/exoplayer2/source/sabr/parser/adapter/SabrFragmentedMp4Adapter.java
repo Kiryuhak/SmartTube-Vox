@@ -78,7 +78,10 @@ public class SabrFragmentedMp4Adapter extends FragmentedMp4Extractor {
 
         try {
             extractorInput.init(input);
-            result = super.read(extractorInput, seekPosition);
+            int read = super.read(extractorInput, seekPosition);
+
+            // A live stream's init response that gave a sample: its formats came, the rest isn't read.
+            result = read == RESULT_CONTINUE && extractorInput.endInitResponseAtSample() ? RESULT_END_OF_INPUT : read;
         } finally {
             if (result != RESULT_CONTINUE) {
                 Log.e(TAG, "Mp4Adapter: disposing, result=%s", result);

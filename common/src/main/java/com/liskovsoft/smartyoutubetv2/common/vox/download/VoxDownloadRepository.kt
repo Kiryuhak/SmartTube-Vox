@@ -28,10 +28,8 @@ class VoxDownloadRepository(
             // восстанавливаем его в состоянии PAUSED
             val restoredState = when (stored.state) {
                 VoxDownloadState.COMPLETED -> {
-                    if (stored.publishedUri != null) {
+                    if (stored.publishedUri != null || storage.getOutputFile(id).exists()) {
                         VoxDownloadState.COMPLETED
-                    } else if (storage.getOutputFile(id).exists()) {
-                        VoxDownloadState.MUXED
                     } else {
                         VoxDownloadState.PAUSED
                     }
@@ -100,6 +98,18 @@ class VoxDownloadRepository(
             job.packagingStarted = stored.packagingStarted
             job.packagingCompleted = stored.packagingCompleted
             job.finalizeCompleted = stored.finalizeCompleted
+            job.downloadElapsedMs = stored.downloadElapsedMs
+            job.videoElapsedMs = stored.videoElapsedMs
+            job.audioElapsedMs = stored.audioElapsedMs
+            job.translationElapsedMs = stored.translationElapsedMs
+            job.packagingElapsedMs = stored.packagingElapsedMs
+            job.finalizeElapsedMs = stored.finalizeElapsedMs
+            job.averageSpeedMbps = stored.averageSpeedMbps
+            job.peakSpeedMbps = stored.peakSpeedMbps
+            job.stallEventsCount = stored.stallEventsCount
+            job.rangeResumptionsCount = stored.rangeResumptionsCount
+            job.networkReconnectCount = stored.networkReconnectCount
+            job.retryCount = stored.retryCount
             jobs[id] = job
         }
     }
@@ -110,6 +120,22 @@ class VoxDownloadRepository(
 
     fun findJobByVideoId(videoId: String): VoxDownloadJob? {
         return jobs.values.firstOrNull { it.request.videoId == videoId }
+    }
+
+    fun findDuplicateCompleted(videoId: String, translationMode: VoxTranslationMode): VoxDownloadJob? {
+        return jobs.values.firstOrNull {
+            it.request.videoId == videoId &&
+            it.request.translationMode == translationMode &&
+            it.state == VoxDownloadState.COMPLETED
+        }
+    }
+
+    fun findDuplicateActive(videoId: String, translationMode: VoxTranslationMode): VoxDownloadJob? {
+        return jobs.values.firstOrNull {
+            it.request.videoId == videoId &&
+            it.request.translationMode == translationMode &&
+            !it.state.isTerminal
+        }
     }
 
     fun findCompletedJobByVideoId(videoId: String): VoxDownloadJob? {
@@ -175,7 +201,19 @@ class VoxDownloadRepository(
             lastProgressAt = job.lastProgressAt,
             packagingStarted = job.packagingStarted,
             packagingCompleted = job.packagingCompleted,
-            finalizeCompleted = job.finalizeCompleted
+            finalizeCompleted = job.finalizeCompleted,
+            downloadElapsedMs = job.downloadElapsedMs,
+            videoElapsedMs = job.videoElapsedMs,
+            audioElapsedMs = job.audioElapsedMs,
+            translationElapsedMs = job.translationElapsedMs,
+            packagingElapsedMs = job.packagingElapsedMs,
+            finalizeElapsedMs = job.finalizeElapsedMs,
+            averageSpeedMbps = job.averageSpeedMbps,
+            peakSpeedMbps = job.peakSpeedMbps,
+            stallEventsCount = job.stallEventsCount,
+            rangeResumptionsCount = job.rangeResumptionsCount,
+            networkReconnectCount = job.networkReconnectCount,
+            retryCount = job.retryCount
         )
     }
 

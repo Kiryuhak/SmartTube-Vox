@@ -170,9 +170,16 @@ public class ChannelUploadsPresenter extends BasePresenter<ChannelUploadsView> i
 
         disposeActions();
 
+        if (item.hasPlaylist() && item.videoId == null) {
+            String browseKey = !android.text.TextUtils.isEmpty(item.getReloadPageKey()) ? item.getReloadPageKey() :
+                    (item.playlistId != null && item.playlistId.startsWith("VL") ? item.playlistId : "VL" + item.playlistId);
+            item.reloadPageKey = browseKey;
+            return getContentService().getGroupObserve(browseKey);
+        }
+
         return item.hasNestedItems() || item.isChannel() ?
                getContentService().getGroupObserve(item.mediaItem != null ? item.mediaItem : SimpleMediaItem.from(item)) :
-               item.hasReloadPageKey() ?
+               !android.text.TextUtils.isEmpty(item.getReloadPageKey()) ?
                getContentService().getGroupObserve(item.getReloadPageKey()) :
                getMediaItemService().getMetadataObserve(item.videoId, item.playlistId, 0, item.playlistParams)
                        .flatMap(mediaItemMetadata -> Observable.just(findPlaylistRow(mediaItemMetadata)));
@@ -207,20 +214,20 @@ public class ChannelUploadsPresenter extends BasePresenter<ChannelUploadsView> i
 
         Log.d(TAG, "continueGroup: start continue group: " + group.getTitle());
 
-        getView().showProgressBar(true);
-
         MediaGroup mediaGroup = group.getMediaGroup();
+        if (mediaGroup == null || mediaGroup.getNextPageKey() == null) {
+            return;
+        }
 
-        Observable<MediaGroup> continuation;
-
-        continuation = getContentService().continueGroupObserve(mediaGroup);
-
-        mScrollAction = continuation
+        getView().showProgressBar(true);
+        mScrollAction = getContentService().continueGroupObserve(mediaGroup)
                 .subscribe(
                         continueMediaGroup -> {
                             VideoGroup newGroup = VideoGroup.from(group, continueMediaGroup);
-                            getView().update(newGroup);
-                            mBrowseProcessor.process(newGroup);
+                            if (!continueMediaGroup.isEmpty()) {
+                                getView().update(newGroup);
+                                mBrowseProcessor.process(newGroup);
+                            }
                         },
                         error -> {
                             Log.e(TAG, "continueGroup error: %s", error.getMessage());

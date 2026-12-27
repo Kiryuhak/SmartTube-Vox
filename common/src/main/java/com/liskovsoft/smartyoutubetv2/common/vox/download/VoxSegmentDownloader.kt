@@ -41,6 +41,62 @@ class VoxSegmentDownloader(
         }
     }
 
+    private data class StreamResult(
+        val bytesStreamed: Long,
+        val peakMbps: Double
+    )
+
+    private class SegmentDownloadEventListener : okhttp3.EventListener() {
+        var dnsStartMs = 0L
+        var dnsElapsedMs = 0L
+        var connectStartMs = 0L
+        var connectElapsedMs = 0L
+        var tlsStartMs = 0L
+        var tlsElapsedMs = 0L
+        var reqHeadersEndMs = 0L
+        var ttfbMs = 0L
+
+        override fun dnsStart(call: okhttp3.Call, domainName: String) {
+            dnsStartMs = System.currentTimeMillis()
+        }
+
+        override fun dnsEnd(call: okhttp3.Call, domainName: String, inetAddressList: List<java.net.InetAddress>) {
+            if (dnsStartMs > 0) {
+                dnsElapsedMs = Math.max(1L, System.currentTimeMillis() - dnsStartMs)
+            }
+        }
+
+        override fun connectStart(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy) {
+            connectStartMs = System.currentTimeMillis()
+        }
+
+        override fun connectEnd(call: okhttp3.Call, inetSocketAddress: java.net.InetSocketAddress, proxy: java.net.Proxy, protocol: okhttp3.Protocol?) {
+            if (connectStartMs > 0) {
+                connectElapsedMs = Math.max(1L, System.currentTimeMillis() - connectStartMs)
+            }
+        }
+
+        override fun secureConnectStart(call: okhttp3.Call) {
+            tlsStartMs = System.currentTimeMillis()
+        }
+
+        override fun secureConnectEnd(call: okhttp3.Call, handshake: okhttp3.Handshake?) {
+            if (tlsStartMs > 0) {
+                tlsElapsedMs = Math.max(1L, System.currentTimeMillis() - tlsStartMs)
+            }
+        }
+
+        override fun requestHeadersEnd(call: okhttp3.Call, request: okhttp3.Request) {
+            reqHeadersEndMs = System.currentTimeMillis()
+        }
+
+        override fun responseHeadersStart(call: okhttp3.Call) {
+            if (reqHeadersEndMs > 0) {
+                ttfbMs = Math.max(1L, System.currentTimeMillis() - reqHeadersEndMs)
+            }
+        }
+    }
+
     /**
      * Загружает медиа-поток в целевой файл с поддержкой докачки и защиты от зависаний.
      *
@@ -51,6 +107,8 @@ class VoxSegmentDownloader(
      * @param urlProvider Провайдер обновления URL при 403/410
      * @param onRangeResumed Коллбэк возобновления докачки с сохраненной позиции
      * @param onStallDetected Коллбэк обнаружения сетевого зависания (stall)
+     * @param onForensicsCollected Коллбэк передачи криминалистических сетевых метрик
+     * @param resourceType Тип медиа-ресурса (VIDEO, AUDIO, TRANSLATED_AUDIO)
      */
     @Throws(VoxDownloadException::class)
     fun download(
@@ -60,10 +118,13 @@ class VoxSegmentDownloader(
         onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)? = null,
         urlProvider: (() -> String)? = null,
         onRangeResumed: ((resumedFromOffset: Long) -> Unit)? = null,
-        onStallDetected: (() -> Unit)? = null
+        onStallDetected: (() -> Unit)? = null,
+        onForensicsCollected: ((VoxDownloadNetworkForensics) -> Unit)? = null,
+        resourceType: String = "MEDIA"
     ) {
         var currentUrl = initialUrl
         var attempt = 0
+        var totalStallCount = 0
         val retryPolicy = VoxYouTubeRetryPolicy()
 
         while (true) {
@@ -85,16 +146,24 @@ class VoxSegmentDownloader(
                     targetFile = targetFile,
                     existingOffset = existingBytes,
                     isCancelled = isCancelled,
-                    onProgress = onProgress
+                    onProgress = onProgress,
+                    onForensicsCollected = onForensicsCollected,
+                    resourceType = resourceType,
+                    attempt = attempt,
+                    stallCount = totalStallCount
                 )
                 // Успешно завершено
                 return
             } catch (e: Exception) {
                 if (isCancelled()) {
+                    if (targetFile.exists()) {
+                        targetFile.delete()
+                    }
                     throw VoxDownloadException(VoxDownloadErrorCode.CANCELLED, "Download cancelled", e)
                 }
 
                 if (e is SocketTimeoutException || e.cause is SocketTimeoutException) {
+                    totalStallCount++
                     onStallDetected?.invoke()
                 }
 
@@ -138,7 +207,11 @@ class VoxSegmentDownloader(
         targetFile: File,
         existingOffset: Long,
         isCancelled: () -> Boolean,
-        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?
+        onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?,
+        onForensicsCollected: ((VoxDownloadNetworkForensics) -> Unit)? = null,
+        resourceType: String = "MEDIA",
+        attempt: Int = 0,
+        stallCount: Int = 0
     ) {
         val requestBuilder = Request.Builder()
             .url(url)
@@ -150,21 +223,31 @@ class VoxSegmentDownloader(
         }
 
         val request = requestBuilder.build()
-        val call = httpClient.newCall(request)
+        val eventListener = SegmentDownloadEventListener()
+        val clientWithListener = try {
+            httpClient.newBuilder().eventListener(eventListener).build()
+        } catch (ignored: Exception) {
+            httpClient
+        }
+        val call = clientWithListener.newCall(request)
 
         var response: Response? = null
+        val streamStartMs = System.currentTimeMillis()
         try {
             response = call.execute()
             val code = response.code()
+
+            var streamResult: StreamResult? = null
+            var totalExpectedBytes: Long? = null
 
             when (code) {
                 200 -> {
                     // Сервер отдал полный контент
                     val contentLength = response.body()?.contentLength()
-                    val totalBytes = if (contentLength != null && contentLength > 0) contentLength else null
+                    totalExpectedBytes = if (contentLength != null && contentLength > 0) contentLength else null
 
                     // Проверка свободного места
-                    checkStorageSpace(totalBytes ?: 0L)
+                    checkStorageSpace(totalExpectedBytes ?: 0L)
 
                     // Если мы запрашивали Range, но сервер вернул 200 OK — перезаписываем файл с начала
                     val append = false
@@ -172,12 +255,12 @@ class VoxSegmentDownloader(
                         targetFile.delete()
                     }
 
-                    streamToFile(
+                    streamResult = streamToFile(
                         response = response,
                         targetFile = targetFile,
                         startOffset = 0L,
                         append = append,
-                        totalExpectedBytes = totalBytes,
+                        totalExpectedBytes = totalExpectedBytes,
                         isCancelled = isCancelled,
                         onProgress = onProgress
                     )
@@ -185,33 +268,49 @@ class VoxSegmentDownloader(
                 206 -> {
                     // Сервер отдал частичный контент
                     val contentRange = response.header("Content-Range")
-                    val totalBytes = parseTotalFromContentRange(contentRange)
+                    val (rangeStart, _, rangeTotal) = parseContentRange(contentRange)
+                    if (rangeStart != null && rangeStart != existingOffset) {
+                        if (targetFile.exists()) {
+                            targetFile.delete()
+                        }
+                        throw VoxDownloadException(
+                            VoxDownloadErrorCode.RANGE_MISMATCH,
+                            "Content-Range mismatch: expected start at $existingOffset, got $rangeStart"
+                        )
+                    }
+                    totalExpectedBytes = rangeTotal ?: parseTotalFromContentRange(contentRange)
                     val bodyLength = response.body()?.contentLength()
 
                     val remainingBytes = if (bodyLength != null && bodyLength > 0) {
                         bodyLength
-                    } else if (totalBytes != null && totalBytes > existingOffset) {
-                        totalBytes - existingOffset
+                    } else if (totalExpectedBytes != null && totalExpectedBytes > existingOffset) {
+                        totalExpectedBytes - existingOffset
                     } else {
                         0L
                     }
 
                     checkStorageSpace(remainingBytes)
 
-                    streamToFile(
+                    streamResult = streamToFile(
                         response = response,
                         targetFile = targetFile,
                         startOffset = existingOffset,
                         append = true,
-                        totalExpectedBytes = totalBytes,
+                        totalExpectedBytes = totalExpectedBytes,
                         isCancelled = isCancelled,
                         onProgress = onProgress
                     )
                 }
-                403, 410 -> {
+                403 -> {
                     throw VoxDownloadException(
-                        VoxDownloadErrorCode.URL_EXPIRED,
-                        "HTTP $code received: signed URL expired or access forbidden"
+                        VoxDownloadErrorCode.HTTP_403,
+                        "HTTP 403 Forbidden: access denied by CDN"
+                    )
+                }
+                410 -> {
+                    throw VoxDownloadException(
+                        VoxDownloadErrorCode.MANIFEST_EXPIRED,
+                        "HTTP 410 Gone: media stream URL expired"
                     )
                 }
                 416 -> {
@@ -228,14 +327,14 @@ class VoxSegmentDownloader(
                         targetFile.delete()
                     }
                     throw VoxDownloadException(
-                        VoxDownloadErrorCode.NETWORK_ERROR,
+                        VoxDownloadErrorCode.RANGE_MISMATCH,
                         "HTTP 416 Range Not Satisfiable, restarting stream"
                     )
                 }
                 429 -> {
                     throw VoxDownloadException(
-                        VoxDownloadErrorCode.NETWORK_ERROR,
-                        "HTTP 429 Too Many Requests: rate limited"
+                        VoxDownloadErrorCode.HTTP_429,
+                        "HTTP 429 Too Many Requests: rate limited by CDN"
                     )
                 }
                 in 500..599 -> {
@@ -251,11 +350,84 @@ class VoxSegmentDownloader(
                     )
                 }
             }
+
+            if (streamResult != null && onForensicsCollected != null) {
+                val streamElapsedMs = Math.max(1L, System.currentTimeMillis() - streamStartMs)
+                val avgMbps = (streamResult.bytesStreamed * 8.0) / (streamElapsedMs * 1000.0)
+                val peakMbps = Math.max(avgMbps, streamResult.peakMbps)
+                val safeHost = VoxHostSanitizer.sanitizeHost(url)
+                val hostFamily = VoxHostFamily.fromHost(safeHost)
+                val rangeSupported = (code == 206 || response.header("Accept-Ranges") == "bytes")
+                val rangeUsed = (existingOffset > 0L)
+                val parallelConnections = VoxBoundedParallelismPolicy.getParallelConnectionsCount(rangeSupported, totalExpectedBytes)
+                val serverThrottling = (streamResult.bytesStreamed > 10_000_000L && avgMbps in 0.01..2.0 &&
+                        eventListener.ttfbMs in 1..400L && eventListener.connectElapsedMs in 1..300L)
+
+                val forensics = VoxDownloadNetworkForensics(
+                    resourceType = resourceType,
+                    networkEngine = "OKHTTP",
+                    safeHost = safeHost,
+                    hostFamily = hostFamily,
+                    routeHint = "DIRECT",
+                    dnsMs = eventListener.dnsElapsedMs,
+                    connectMs = eventListener.connectElapsedMs,
+                    tlsMs = eventListener.tlsElapsedMs,
+                    ttfbMs = eventListener.ttfbMs,
+                    bytesDownloaded = streamResult.bytesStreamed,
+                    elapsedMs = streamElapsedMs,
+                    avgMbps = avgMbps,
+                    peakMbps = peakMbps,
+                    stallCount = stallCount,
+                    retryCount = attempt,
+                    httpStatusClass = "${code / 100}XX_${if (code in 200..299) "SUCCESS" else "ERROR"}",
+                    rangeSupported = rangeSupported,
+                    rangeUsed = rangeUsed,
+                    parallelConnections = parallelConnections,
+                    contentLength = totalExpectedBytes,
+                    serverThrottlingSuspicion = serverThrottling
+                )
+                onForensicsCollected.invoke(forensics)
+            }
         } catch (e: VoxDownloadException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            if (isCancelled()) {
+                throw VoxDownloadException(VoxDownloadErrorCode.CANCELLED, "Download cancelled", e)
+            }
+            val msg = e.message?.lowercase() ?: ""
+            if (msg.contains("connect") || (eventListener.connectElapsedMs > 0 && eventListener.ttfbMs == 0L)) {
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.CDN_CONNECT_TIMEOUT,
+                    "CDN connection timed out: ${e.message}",
+                    e
+                )
+            } else {
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.CDN_READ_TIMEOUT,
+                    "CDN read timed out: ${e.message}",
+                    e
+                )
+            }
         } catch (e: Exception) {
             if (isCancelled()) {
                 throw VoxDownloadException(VoxDownloadErrorCode.CANCELLED, "Download cancelled", e)
+            }
+            if (e.cause is SocketTimeoutException) {
+                val st = e.cause as SocketTimeoutException
+                val msg = st.message?.lowercase() ?: ""
+                if (msg.contains("connect")) {
+                    throw VoxDownloadException(
+                        VoxDownloadErrorCode.CDN_CONNECT_TIMEOUT,
+                        "CDN connection timed out: ${st.message}",
+                        e
+                    )
+                } else {
+                    throw VoxDownloadException(
+                        VoxDownloadErrorCode.CDN_READ_TIMEOUT,
+                        "CDN read timed out: ${st.message}",
+                        e
+                    )
+                }
             }
             throw VoxDownloadException(
                 VoxDownloadErrorCode.NETWORK_ERROR,
@@ -278,7 +450,7 @@ class VoxSegmentDownloader(
         totalExpectedBytes: Long?,
         isCancelled: () -> Boolean,
         onProgress: ((bytesDownloaded: Long, totalBytes: Long?) -> Unit)?
-    ) {
+    ): StreamResult {
         val body = response.body()
             ?: throw VoxDownloadException(VoxDownloadErrorCode.NETWORK_ERROR, "Empty response body")
 
@@ -290,6 +462,10 @@ class VoxSegmentDownloader(
 
         var inputStream: InputStream? = null
         var outputStream: BufferedOutputStream? = null
+
+        var peakMbps = 0.0
+        var windowStartBytes = bytesWritten
+        var windowStartTimeMs = System.currentTimeMillis()
 
         try {
             inputStream = body.byteStream()
@@ -326,6 +502,17 @@ class VoxSegmentDownloader(
                 bytesWritten += read
 
                 val now = System.currentTimeMillis()
+                val windowElapsedMs = now - windowStartTimeMs
+                val windowBytes = bytesWritten - windowStartBytes
+                if (windowElapsedMs >= 250L && windowBytes > 0L) {
+                    val instantaneousMbps = (windowBytes * 8.0) / (windowElapsedMs * 1000.0)
+                    if (instantaneousMbps > peakMbps) {
+                        peakMbps = instantaneousMbps
+                    }
+                    windowStartBytes = bytesWritten
+                    windowStartTimeMs = now
+                }
+
                 if (bytesWritten - lastNotifiedBytes >= PROGRESS_NOTIFY_MIN_BYTES ||
                     now - lastNotifiedTimeMs >= PROGRESS_NOTIFY_MIN_INTERVAL_MS) {
                     onProgress?.invoke(bytesWritten, totalExpectedBytes)
@@ -349,14 +536,61 @@ class VoxSegmentDownloader(
             // Валидация полноты, если totalExpectedBytes был известен
             if (totalExpectedBytes != null && totalExpectedBytes > 0 && bytesWritten < totalExpectedBytes) {
                 throw VoxDownloadException(
-                    VoxDownloadErrorCode.NETWORK_ERROR,
+                    VoxDownloadErrorCode.PARTIAL_FILE,
                     "Premature stream EOF: read $bytesWritten of expected $totalExpectedBytes bytes"
                 )
             }
+
+            if (bytesWritten == 0L && (totalExpectedBytes == null || totalExpectedBytes > 0L)) {
+                try { outputStream?.close() } catch (ignored: Exception) {}
+                outputStream = null
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.PARTIAL_FILE,
+                    "Stream completed with 0 bytes downloaded"
+                )
+            }
+
+            return StreamResult(
+                bytesStreamed = bytesWritten - startOffset,
+                peakMbps = peakMbps
+            )
+        } catch (e: Exception) {
+            try { outputStream?.close() } catch (ignored: Exception) {}
+            outputStream = null
+            if (isCancelled() || (e is VoxDownloadException && e.code == VoxDownloadErrorCode.CANCELLED)) {
+                if (targetFile.exists()) {
+                    targetFile.delete()
+                }
+            }
+            throw e
         } finally {
             try { inputStream?.close() } catch (ignored: Exception) {}
             try { outputStream?.flush(); outputStream?.close() } catch (ignored: Exception) {}
         }
+    }
+
+    internal fun parseContentRange(contentRange: String?): Triple<Long?, Long?, Long?> {
+        if (contentRange.isNullOrBlank()) return Triple(null, null, null)
+        try {
+            val trimmed = contentRange.trim()
+            val spaceIdx = trimmed.indexOf(' ')
+            if (spaceIdx > 0 && trimmed.substring(0, spaceIdx).equals("bytes", ignoreCase = true)) {
+                val rest = trimmed.substring(spaceIdx + 1).trim()
+                val slashIdx = rest.lastIndexOf('/')
+                val total = if (slashIdx >= 0 && slashIdx < rest.length - 1) {
+                    rest.substring(slashIdx + 1).trim().toLongOrNull()
+                } else null
+                val rangePart = if (slashIdx >= 0) rest.substring(0, slashIdx).trim() else rest
+                val dashIdx = rangePart.indexOf('-')
+                val start = if (dashIdx >= 0) rangePart.substring(0, dashIdx).trim().toLongOrNull() else null
+                val end = if (dashIdx >= 0 && dashIdx < rangePart.length - 1) rangePart.substring(dashIdx + 1).trim().toLongOrNull() else null
+                return Triple(start, end, total)
+            }
+        } catch (ignored: Exception) {}
+        return Triple(null, null, null)
     }
 
     private fun parseTotalFromContentRange(contentRange: String?): Long? {

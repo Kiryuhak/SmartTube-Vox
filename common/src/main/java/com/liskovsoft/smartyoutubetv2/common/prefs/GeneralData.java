@@ -33,12 +33,15 @@ public class GeneralData implements ProfileChangeListener {
     public static final int ACTION_SPEED_TOGGLE = 5;
     public static final int ACTION_FAST_FORWARD_REWIND = 6;
     public static final int ACTION_SEARCH = 7;
+    public static final int STARTUP_FOCUS_VIDEO_CARDS = 0;
+    public static final int STARTUP_FOCUS_SIDEBAR = 1;
     private static GeneralData sInstance;
     private final AppPrefs mPrefs;
     private String mBackupZipName;
     private int mAppExitShortcut;
     private int mPlayerExitShortcut;
     private int mSearchExitShortcut;
+    private int mStartupFocusTarget = STARTUP_FOCUS_VIDEO_CARDS;
     private boolean mIsReturnToLauncherEnabled;
     private int mBackgroundShortcut;
     private boolean mIsHideShortsFromSubscriptionsEnabled;
@@ -113,6 +116,20 @@ public class GeneralData implements ProfileChangeListener {
 
     public int getAppExitShortcut() {
         return mAppExitShortcut;
+    }
+
+    public int getStartupFocusTarget() {
+        return mStartupFocusTarget == STARTUP_FOCUS_SIDEBAR
+                ? STARTUP_FOCUS_SIDEBAR
+                : STARTUP_FOCUS_VIDEO_CARDS;
+    }
+
+    public void setStartupFocusTarget(int target) {
+        mStartupFocusTarget = target == STARTUP_FOCUS_SIDEBAR
+                ? STARTUP_FOCUS_SIDEBAR
+                : STARTUP_FOCUS_VIDEO_CARDS;
+        Utils.removeCallbacks(mPersistStateInt);
+        persistStateInt();
     }
 
     public void setAppExitShortcut(int type) {
@@ -392,14 +409,6 @@ public class GeneralData implements ProfileChangeListener {
         persistState();
     }
 
-    public boolean isHistoryEnabled() {
-        return mHistoryState == HISTORY_ENABLED;
-    }
-
-    public void setHistoryEnabled(boolean enabled) {
-        setHistoryState(enabled ? HISTORY_ENABLED : HISTORY_AUTO);
-    }
-
     public int getHistoryState() {
         return mHistoryState;
     }
@@ -450,6 +459,10 @@ public class GeneralData implements ProfileChangeListener {
     }
 
     public boolean isFullscreenModeEnabled() {
+        if (Helpers.isAndroidAuto()) {
+            return false;
+        }
+
         return mIsFullscreenModeEnabled;
     }
 
@@ -660,6 +673,10 @@ public class GeneralData implements ProfileChangeListener {
         mLocalDriveBackupFreqDays = Helpers.parseInt(split, 70, 1);
         //mIsRemapFastForwardToSpeedToggleEnabled = Helpers.parseBoolean(split, 71, false);
         mIsRemapSToSpeedToggleEnabled = Helpers.parseBoolean(split, 72, true);
+        int rawStartupFocus = Helpers.parseInt(split, 73, STARTUP_FOCUS_VIDEO_CARDS);
+        mStartupFocusTarget = rawStartupFocus == STARTUP_FOCUS_SIDEBAR
+                ? STARTUP_FOCUS_SIDEBAR
+                : STARTUP_FOCUS_VIDEO_CARDS;
     }
 
     public void persistNow() {
@@ -685,7 +702,7 @@ public class GeneralData implements ProfileChangeListener {
                 mIsHideWatchedFromNotificationsEnabled, mChangelog, mPlayerExitShortcut, null, mIsFullscreenModeEnabled, null,
                 mIsRememberPinnedPositionEnabled, mSelectedItems, mIsFirstUseTooltipEnabled, mIsDeviceSpecificBackupEnabled, null,
                 null, mSearchExitShortcut, mGDriveBackupFreqDays, mLocalDriveBackupFreqDays, null,
-                mIsRemapSToSpeedToggleEnabled));
+                mIsRemapSToSpeedToggleEnabled, mStartupFocusTarget));
     }
 
     @Override

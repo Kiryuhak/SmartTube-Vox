@@ -2,6 +2,9 @@ package com.liskovsoft.smartyoutubetv2.common.app.presenters.settings;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.os.Handler;
+
+import androidx.annotation.VisibleForTesting;
 
 import com.liskovsoft.mediaserviceinterfaces.data.MediaGroup;
 import com.liskovsoft.sharedutils.helpers.Helpers;
@@ -30,12 +33,33 @@ public class BackupSettingsPresenter extends BasePresenter<Void> {
     private final GDriveBackupManager mGDriveBackupManager;
     private final GeneralData mGeneralData;
     private final SidebarService mSidebarService;
+    private Runnable mExitScheduler;
+    private volatile BackupAndRestoreManager.RestoreOutcome mLastRecoveryOutcome;
 
     private BackupSettingsPresenter(Context context) {
         super(context);
         mGDriveBackupManager = GDriveBackupManager.instance(context);
         mGeneralData = GeneralData.instance(context);
         mSidebarService = SidebarService.instance(context);
+        mExitScheduler = () -> new Handler(getContext().getMainLooper()).postDelayed(() -> Runtime.getRuntime().exit(0), 1_000);
+    }
+
+    @VisibleForTesting
+    public void setExitSchedulerForTesting(Runnable exitScheduler) {
+        mExitScheduler = exitScheduler;
+    }
+
+    @VisibleForTesting
+    public BackupAndRestoreManager.RestoreOutcome getLastRecoveryOutcomeForTesting() {
+        return mLastRecoveryOutcome;
+    }
+
+    @VisibleForTesting
+    public BackupAndRestoreManager.RestoreOutcome recoverPendingTransactionForTesting() {
+        BackupAndRestoreManager mgr = new BackupAndRestoreManager(getContext());
+        BackupAndRestoreManager.RestoreOutcome outcome = mgr.recoverPendingTransactionWithRestart(mExitScheduler);
+        mLastRecoveryOutcome = outcome;
+        return outcome;
     }
 
     public static BackupSettingsPresenter instance(Context context) {
@@ -61,14 +85,29 @@ public class BackupSettingsPresenter extends BasePresenter<Void> {
     }
 
     public void showLocalRestoreDialogApi30() {
+        BackupAndRestoreManager.RestoreOutcome blocked = BackupAndRestoreManager.checkRecoveryBlocked(getContext());
+        if (blocked != null) {
+            MessageHelpers.showLongMessage(getContext(), BackupAndRestoreManager.formatRecoveryBlockedMessage(getContext(), blocked));
+            BackupAndRestoreManager.showRecoveryConfirmationDialog(getContext(), mExitScheduler, outcome -> mLastRecoveryOutcome = outcome);
+            return;
+        }
         BackupAndRestoreManager backupManager = new BackupAndRestoreManager(getContext(), true);
 
         backupManager.getBackupNames(names -> showLocalRestoreDialog(backupManager, names));
     }
 
+    private void appendRecoveryActionIfBlocked(AppDialogPresenter settingsPresenter) {
+        OptionItem recoveryOption = BackupAndRestoreManager.createRecoveryActionIfBlocked(
+                getContext(), mExitScheduler, outcome -> mLastRecoveryOutcome = outcome);
+        if (recoveryOption != null) {
+            settingsPresenter.appendSingleButton(recoveryOption);
+        }
+    }
+
     private void createAndShowDialog() {
         AppDialogPresenter settingsPresenter = AppDialogPresenter.instance(getContext());
 
+        appendRecoveryActionIfBlocked(settingsPresenter);
         appendLocalBackupCategory(settingsPresenter);
         appendGDriveBackupCategory(settingsPresenter);
         appendSubscriptionsBackupButton(settingsPresenter);
@@ -78,6 +117,7 @@ public class BackupSettingsPresenter extends BasePresenter<Void> {
     private void appendGDriveBackupCategory(AppDialogPresenter settingsPresenter) {
         settingsPresenter.appendSingleButton(UiOptionItem.from("Google Drive", optionItem -> {
             AppDialogPresenter settingsPresenter2 = AppDialogPresenter.instance(getContext());
+            appendRecoveryActionIfBlocked(settingsPresenter2);
             appendGDriveBackupSettings(settingsPresenter2);
             appendGDriveRestoreSettings(settingsPresenter2);
             // NOTE: google account doesn't have a name or email
@@ -178,6 +218,11 @@ public class BackupSettingsPresenter extends BasePresenter<Void> {
     }
 
     private void appendLocalBackupRestoreOptions(List<OptionItem> options) {
+        OptionItem recoveryOption = BackupAndRestoreManager.createRecoveryActionIfBlocked(
+                getContext(), mExitScheduler, outcome -> mLastRecoveryOutcome = outcome);
+        if (recoveryOption != null) {
+            options.add(recoveryOption);
+        }
         BackupAndRestoreManager backupManager = new BackupAndRestoreManager(getContext());
 
         String backupPath = backupManager.getBackupRootPath();
@@ -201,6 +246,12 @@ public class BackupSettingsPresenter extends BasePresenter<Void> {
                     String.format("%s:\n%s", getContext().getString(R.string.app_restore), restorePath),
                 hasFullStorageAccess ? null : getContext().getString(R.string.app_restore_desc),
                 option -> {
+                    BackupAndRestoreManager.RestoreOutcome blocked = BackupAndRestoreManager.checkRecoveryBlocked(getContext());
+                    if (blocked != null) {
+                        MessageHelpers.showLongMessage(getContext(), BackupAndRestoreManager.formatRecoveryBlockedMessage(getContext(), blocked));
+                        BackupAndRestoreManager.showRecoveryConfirmationDialog(getContext(), mExitScheduler, outcome -> mLastRecoveryOutcome = outcome);
+                        return;
+                    }
                     backupManager.getBackupNames(names -> showLocalRestoreDialog(backupManager, names));
                 }));
     }

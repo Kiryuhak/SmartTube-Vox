@@ -29,6 +29,7 @@ import java.util.Map;
 
 public class PlayerData extends DataChangeBase implements PlayerConstants, ProfileChangeListener {
     private static final String VIDEO_PLAYER_DATA = "video_player_data";
+    private static final String SPEED_LEGACY_MIGRATED = "vox_speed_legacy_migrated";
     public static final int OK_ONLY_UI = 0;
     public static final int OK_UI_AND_PAUSE = 1;
     public static final int OK_ONLY_PAUSE = 2;
@@ -51,7 +52,9 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
     private FormatItem mVideoFormat;
     private FormatItem mTempVideoFormat;
     private FormatItem mAudioFormat;
+    private FormatItem mTempAudioFormat;
     private FormatItem mSubtitleFormat;
+    private FormatItem mTempSubtitleFormat;
     private int mVideoBufferType;
     private final List<SubtitleStyle> mSubtitleStyles = new ArrayList<>();
     private final Map<String, FormatItem> mDefaultVideoFormats = new HashMap<>();
@@ -146,6 +149,13 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         }
 
         return sInstance;
+    }
+
+    public static void unhold() {
+        if (sInstance != null) {
+            Utils.removeCallbacks(sInstance.mPersistStateInt);
+        }
+        sInstance = null;
     }
 
     public int getOKButtonBehavior() {
@@ -283,10 +293,15 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
     }
 
     public void setAllSpeedEnabled(boolean enable) {
+        boolean wasAllSpeed = mIsAllSpeedEnabled;
         mIsAllSpeedEnabled = enable;
         mIsSpeedPerVideoEnabled = false;
         mIsSpeedPerChannelEnabled = false;
-        persistState();
+        if (!wasAllSpeed && enable && !isSpeedLegacyMigrated() && Helpers.floatEquals(mSpeed, 1.0f) && !Helpers.floatEquals(mLastSpeed, 1.0f) && mLastSpeed > 0) {
+            mSpeed = mLastSpeed;
+            setSpeedLegacyMigrated(true);
+        }
+        persistNow();
     }
 
     public boolean isSpeedPerVideoEnabled() {
@@ -297,7 +312,7 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         mIsSpeedPerVideoEnabled = enable;
         mIsAllSpeedEnabled = false;
         mIsSpeedPerChannelEnabled = false;
-        persistState();
+        persistNow();
     }
 
     public boolean isLegacyCodecsForced() {
@@ -425,6 +440,22 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         return mTempVideoFormat;
     }
 
+    public void setTempAudioFormat(FormatItem format) {
+        mTempAudioFormat = format;
+    }
+
+    public FormatItem getTempAudioFormat() {
+        return mTempAudioFormat;
+    }
+
+    public void setTempSubtitleFormat(FormatItem format) {
+        mTempSubtitleFormat = format;
+    }
+
+    public FormatItem getTempSubtitleFormat() {
+        return mTempSubtitleFormat;
+    }
+
     public FormatItem getLastSubtitleFormat() {
         return !mLastSubtitleFormats.isEmpty() ? mLastSubtitleFormats.get(0) : FormatItem.SUBTITLE_NONE;
     }
@@ -463,6 +494,10 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
 
     public boolean isSubtitlesPerChannelEnabled() {
         return mIsSubtitlesPerChannelEnabled;
+    }
+
+    public boolean hasAnySubtitlesPerChannelEnabled() {
+        return mEnabledSubtitlesPerChannel != null && !mEnabledSubtitlesPerChannel.isEmpty();
     }
 
     public void setSubtitlesPerChannelEnabled(boolean enable) {
@@ -573,25 +608,21 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
     }
 
     public float getSpeed(String channelId) {
-        SpeedItem speed = null;
+        if (isAllSpeedEnabled()) {
+            return mSpeed > 0 ? mSpeed : 1.0f;
+        }
 
         if (isSpeedPerChannelEnabled() && channelId != null) {
-            speed = mSpeeds.get(channelId);
-            mSpeed = 1.0f; // reset speed if the channel not found
+            SpeedItem speed = mSpeeds.get(channelId);
+            if (speed != null) {
+                return speed.speed;
+            }
         }
 
-        if (speed != null) {
-            mSpeed = speed.speed;
-        }
-
-        return mSpeed;
+        return 1.0f;
     }
 
     public void setSpeed(String channelId, float speed) {
-        if (mSpeed == speed && channelId == null) {
-            return;
-        }
-
         if (isSpeedPerChannelEnabled() && channelId != null) {
             if (Helpers.floatEquals(speed, 1.0f)) {
                 mSpeeds.remove(channelId);
@@ -600,8 +631,11 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
             }
         }
         setLastSpeed(speed);
-        mSpeed = speed;
-        persistState();
+        if (isAllSpeedEnabled() || channelId == null) {
+            mSpeed = speed;
+            setSpeedLegacyMigrated(true);
+        }
+        persistNow();
     }
 
     public float getLastSpeed() {
@@ -624,7 +658,7 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         mIsSpeedPerChannelEnabled = enable;
         mIsSpeedPerVideoEnabled = false;
         mIsAllSpeedEnabled = false;
-        persistState();
+        persistNow();
     }
 
     public boolean isAudioDelayEnabled() {
@@ -884,8 +918,11 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
             }
         }
 
-        if (!mIsAllSpeedEnabled) {
-            mSpeed = 1.0f;
+        if (mIsAllSpeedEnabled && !isSpeedLegacyMigrated()) {
+            if (Helpers.floatEquals(mSpeed, 1.0f) && !Helpers.floatEquals(mLastSpeed, 1.0f) && mLastSpeed > 0) {
+                mSpeed = mLastSpeed;
+            }
+            setSpeedLegacyMigrated(true);
         }
 
         if (mSubtitleStyleIndex >= mSubtitleStyles.size()) {
@@ -893,8 +930,19 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         }
     }
 
+    public boolean isSpeedLegacyMigrated() {
+        return mPrefs != null && mPrefs.getBoolean(SPEED_LEGACY_MIGRATED, false);
+    }
+
+    private void setSpeedLegacyMigrated(boolean migrated) {
+        if (mPrefs != null) {
+            mPrefs.putBoolean(SPEED_LEGACY_MIGRATED, migrated);
+        }
+    }
+
     public void persistNow() {
-        Utils.post(mPersistStateInt);
+        Utils.removeCallbacks(mPersistStateInt);
+        persistStateInt();
     }
 
     private void persistState() {

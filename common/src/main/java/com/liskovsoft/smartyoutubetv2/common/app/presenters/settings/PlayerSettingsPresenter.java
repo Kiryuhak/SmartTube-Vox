@@ -67,8 +67,10 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
         appendPlaybackModeCategory(settingsPresenter);
         appendVideoPresetsCategory(settingsPresenter);
         appendPlayerButtonsCategory(settingsPresenter);
+        appendDownloadButtonSwitch(settingsPresenter);
         appendVotCategory(settingsPresenter);
         appendNetworkEngineCategory(settingsPresenter);
+        appendVideoTransportCategory(settingsPresenter);
         appendVideoBufferCategory(settingsPresenter);
         appendVideoZoomCategory(settingsPresenter);
         appendVideoSpeedCategory(settingsPresenter);
@@ -220,6 +222,7 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
     private void showVotSettingsDialog() {
         AppDialogPresenter settingsPresenter = AppDialogPresenter.instance(getContext());
 
+        // 1. ПЕРЕВОД
         settingsPresenter.appendSingleSwitch(UiOptionItem.from(
                 getContext().getString(R.string.vot_auto_translate),
                 getContext().getString(R.string.vot_auto_translate_desc),
@@ -237,6 +240,71 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
                 getContext().getString(R.string.vot_prefer_youtube_dub_desc),
                 option -> mVotData.setPreferYoutubeAutoDub(option.isSelected()),
                 mVotData.isPreferYoutubeAutoDub()));
+
+        settingsPresenter.appendSingleButton(UiOptionItem.from(
+                getContext().getString(R.string.vot_original_language_title),
+                getVotOriginalLanguageLabel(mVotData.getSourceLanguage()),
+                this::showVotOriginalLanguageDialog
+        ));
+
+        List<OptionItem> targetLangOptions = new ArrayList<>();
+        String currentTarget = mVotData.getTargetLanguage();
+        if (currentTarget == null || currentTarget.isEmpty()) {
+            currentTarget = "ru";
+        }
+        final String effectiveTarget = currentTarget;
+
+        targetLangOptions.add(UiOptionItem.from(
+                "Русский (ru)",
+                option -> mVotData.setTargetLanguage("ru"),
+                "ru".equalsIgnoreCase(effectiveTarget)
+        ));
+        targetLangOptions.add(UiOptionItem.from(
+                "Қазақша (kk)",
+                option -> mVotData.setTargetLanguage("kk"),
+                "kk".equalsIgnoreCase(effectiveTarget)
+        ));
+        targetLangOptions.add(UiOptionItem.from(
+                "English (en)",
+                option -> mVotData.setTargetLanguage("en"),
+                "en".equalsIgnoreCase(effectiveTarget)
+        ));
+        settingsPresenter.appendRadioCategory(
+                getContext().getString(R.string.vot_target_language),
+                targetLangOptions
+        );
+
+        settingsPresenter.appendSingleSwitch(UiOptionItem.from(
+                getContext().getString(R.string.vot_pause_while_preparing),
+                getContext().getString(R.string.vot_pause_while_preparing_desc),
+                option -> mVotData.setPauseWhilePreparingTranslation(option.isSelected()),
+                mVotData.isPauseWhilePreparingTranslation()));
+
+        // 2. ЗВУК
+        settingsPresenter.appendRadioCategory(
+                getContext().getString(R.string.vot_translation_volume),
+                AppDialogUtil.createVotTranslationVolumeCategory(getContext()).options);
+
+        settingsPresenter.appendRadioCategory(
+                getContext().getString(R.string.vot_original_volume),
+                AppDialogUtil.createVotOriginalVolumeCategory(getContext()).options);
+
+        settingsPresenter.appendSingleSwitch(UiOptionItem.from(
+                getContext().getString(R.string.vox_adaptive_audio_title),
+                getContext().getString(R.string.vox_adaptive_audio_desc),
+                optionItem -> {
+                    mVotData.setSmartDuckingEnabled(optionItem.isSelected());
+                    com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter presenter =
+                            com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter.instance(getContext());
+                    if (presenter != null) {
+                        com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.VoiceTranslateController ctrl =
+                                presenter.getController(com.liskovsoft.smartyoutubetv2.common.app.models.playback.controllers.VoiceTranslateController.class);
+                        if (ctrl != null) {
+                            ctrl.applyCurrentMix();
+                        }
+                    }
+                },
+                mVotData.isSmartDuckingEnabled()));
 
         settingsPresenter.appendSingleSwitch(UiOptionItem.from(
                 getContext().getString(R.string.vot_lively_voice),
@@ -258,18 +326,7 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
                 },
                 mVotData.isLivelyVoiceEnabled()));
 
-        settingsPresenter.appendSingleSwitch(UiOptionItem.from(
-                getContext().getString(R.string.vot_player_button_switch),
-                getContext().getString(R.string.vot_player_button_switch_desc),
-                option -> {
-                    if (option.isSelected()) {
-                        mPlayerTweaksData.setPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE);
-                    } else {
-                        mPlayerTweaksData.setPlayerButtonDisabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE);
-                    }
-                },
-                mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)));
-
+        // 3. YANDEX
         VotData.AuthState state = mVotData.getAuthState();
         String statusText = authStateToStatusString(state);
 
@@ -301,11 +358,7 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
             ));
         }
 
-        settingsPresenter.appendSingleButton(UiOptionItem.from(
-                getContext().getString(R.string.vot_manual_token_entry),
-                optionItem -> showVotTokenDialog()
-        ));
-
+        // 4. РАСШИРЕННЫЕ И ДИАГНОСТИКА
         settingsPresenter.appendSingleButton(UiOptionItem.from(
                 getContext().getString(R.string.vox_proxy_title),
                 mVotData.getVoxProxyConfig().toDisplayString(),
@@ -314,12 +367,22 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
                 })
         ));
 
-        settingsPresenter.appendRadioCategory(
-                getContext().getString(R.string.vot_original_volume),
-                AppDialogUtil.createVotOriginalVolumeCategory(getContext()).options);
-        settingsPresenter.appendRadioCategory(
-                getContext().getString(R.string.vot_translation_volume),
-                AppDialogUtil.createVotTranslationVolumeCategory(getContext()).options);
+        settingsPresenter.appendSingleButton(UiOptionItem.from(
+                getContext().getString(R.string.vot_manual_token_entry),
+                optionItem -> showVotTokenDialog()
+        ));
+
+        settingsPresenter.appendSingleSwitch(UiOptionItem.from(
+                getContext().getString(R.string.vot_player_button_switch),
+                getContext().getString(R.string.vot_player_button_switch_desc),
+                option -> {
+                    if (option.isSelected()) {
+                        mPlayerTweaksData.setPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE);
+                    } else {
+                        mPlayerTweaksData.setPlayerButtonDisabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE);
+                    }
+                },
+                mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)));
 
         List<OptionItem> postWatchOptions = new ArrayList<>();
         postWatchOptions.add(UiOptionItem.from(
@@ -338,6 +401,47 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
         );
 
         settingsPresenter.showDialog(getContext().getString(R.string.vot_settings_category));
+    }
+
+    private String getVotOriginalLanguageLabel(String langCode) {
+        if (langCode == null || langCode.isEmpty()
+                || com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.LANG_AUTO.equals(langCode)) {
+            return getContext().getString(R.string.vot_original_language_auto);
+        }
+        switch (langCode) {
+            case "en": return "English (en)";
+            case "ru": return "Русский (ru)";
+            case "zh": return "中文 (zh)";
+            case "ko": return "한국어 (ko)";
+            case "ar": return "العربية (ar)";
+            case "fr": return "Français (fr)";
+            case "it": return "Italiano (it)";
+            case "es": return "Español (es)";
+            case "de": return "Deutsch (de)";
+            case "ja": return "日本語 (ja)";
+            default: return langCode;
+        }
+    }
+
+    private void showVotOriginalLanguageDialog(OptionItem parentItem) {
+        AppDialogPresenter langPresenter = AppDialogPresenter.instance(getContext());
+        String currentSource = mVotData.getSourceLanguage();
+        List<OptionItem> sourceLangOptions = new ArrayList<>();
+        for (String code : com.liskovsoft.smartyoutubetv2.common.vox.language.VoxLanguagePolicy.INSTANCE.getAVAILABLE_LANGS()) {
+            sourceLangOptions.add(UiOptionItem.from(
+                    getVotOriginalLanguageLabel(code),
+                    option -> {
+                        mVotData.setSourceLanguage(code);
+                        if (parentItem != null) {
+                            parentItem.setDescription(getVotOriginalLanguageLabel(mVotData.getSourceLanguage()));
+                        }
+                    },
+                    code.equalsIgnoreCase(currentSource)
+            ));
+        }
+        String title = getContext().getString(R.string.vot_original_language_title);
+        langPresenter.appendRadioCategory(title, sourceLangOptions);
+        langPresenter.showDialog(title);
     }
 
     private void performYandexLogout() {
@@ -446,6 +550,24 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
         settingsPresenter.appendCheckedCategory(getContext().getString(R.string.player_buttons), options);
     }
 
+    private void appendDownloadButtonSwitch(AppDialogPresenter settingsPresenter) {
+        if (!VotOnboardingHelper.isStvot(getContext())) {
+            return;
+        }
+
+        settingsPresenter.appendSingleSwitch(UiOptionItem.from(
+                getContext().getString(R.string.settings_download_button),
+                getContext().getString(R.string.settings_download_button_desc),
+                option -> {
+                    if (option.isSelected()) {
+                        mPlayerTweaksData.setPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD);
+                    } else {
+                        mPlayerTweaksData.setPlayerButtonDisabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD);
+                    }
+                },
+                mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD)));
+    }
+
     private void appendSeekTypeCategory(AppDialogPresenter settingsPresenter) {
         List<OptionItem> options = new ArrayList<>();
 
@@ -527,6 +649,11 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
         settingsPresenter.appendCategory(category);
     }
 
+    private void appendVideoTransportCategory(AppDialogPresenter settingsPresenter) {
+        OptionCategory category = AppDialogUtil.createVideoTransportCategory(getContext());
+        settingsPresenter.appendCategory(category);
+    }
+
     private void appendNetworkEngineCategory(AppDialogPresenter settingsPresenter) {
         OptionCategory category = AppDialogUtil.createNetworkEngineCategory(getContext());
         settingsPresenter.appendCategory(category);
@@ -553,6 +680,10 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
 
     private void appendMiscCategory(AppDialogPresenter settingsPresenter) {
         List<OptionItem> options = new ArrayList<>();
+
+        options.add(UiOptionItem.from(getContext().getString(R.string.live_edge),
+                option -> mPlayerTweaksData.setLiveEdgeEnabled(option.isSelected()),
+                mPlayerTweaksData.isLiveEdgeEnabled()));
 
         options.add(UiOptionItem.from(getContext().getString(R.string.suggestions_horizontally_scrolled),
                 option -> mPlayerTweaksData.setSuggestionsHorizontallyScrolled(option.isSelected()),
@@ -586,6 +717,24 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
         options.add(UiOptionItem.from(getContext().getString(R.string.search_background_playback),
                 option -> mSearchData.setTempBackgroundModeEnabled(option.isSelected()),
                 mSearchData.isTempBackgroundModeEnabled()));
+
+        {
+            String requestedLabel = getContext().getString(mPlayerTweaksData.isMedia3ExperimentalSelected()
+                    ? R.string.player_engine_media3
+                    : R.string.player_engine_legacy);
+            String statusSuffix = "";
+            if (com.liskovsoft.smartyoutubetv2.common.BuildConfig.DEBUG) {
+                String activeBackend = com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxAppMedia3SessionBridge.lastActiveBackendLabel;
+                String activeReason = com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxAppMedia3SessionBridge.lastActiveRoutingReason;
+                statusSuffix = " [" + activeBackend + ": " + activeReason + "]";
+            }
+            options.add(UiOptionItem.from(
+                    getContext().getString(R.string.player_engine_title) + ": " + requestedLabel + statusSuffix,
+                    option -> mPlayerTweaksData.setPlayerEngine(option.isSelected()
+                            ? PlayerTweaksData.PLAYER_ENGINE_MEDIA3
+                            : PlayerTweaksData.PLAYER_ENGINE_LEGACY),
+                    mPlayerTweaksData.isMedia3ExperimentalSelected()));
+        }
 
         options.add(UiOptionItem.from(getContext().getString(R.string.player_exit_shortcut) + ": " + getContext().getString(R.string.app_double_back_exit),
                 option -> mGeneralData.setPlayerExitShortcut(option.isSelected() ? GeneralData.EXIT_DOUBLE_BACK : GeneralData.EXIT_SINGLE_BACK),
@@ -697,15 +846,20 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
     private void appendDeveloperCategory(AppDialogPresenter settingsPresenter) {
         List<OptionItem> options = new ArrayList<>();
 
+        options.add(UiOptionItem.from(getContext().getString(R.string.prefer_sabr_live),
+                getContext().getString(R.string.prefer_sabr_live_desc),
+                option -> mMediaServiceData.setSabrLiveEnabled(option.isSelected()),
+                mMediaServiceData.isSabrLiveEnabled()));
+
         options.add(UiOptionItem.from(getContext().getString(R.string.playback_notifications_fix),
                 getContext().getString(R.string.playback_notifications_fix_desc),
                 option -> mPlayerTweaksData.setPlaybackNotificationsDisabled(option.isSelected()),
                 mPlayerTweaksData.isPlaybackNotificationsDisabled()));
 
-        options.add(UiOptionItem.from(getContext().getString(R.string.disable_network_error_fixing),
-                getContext().getString(R.string.disable_network_error_fixing_desc),
-                option -> mPlayerTweaksData.setNetworkErrorFixingDisabled(option.isSelected()),
-                mPlayerTweaksData.isNetworkErrorFixingDisabled()));
+        //options.add(UiOptionItem.from(getContext().getString(R.string.disable_network_error_fixing),
+        //        getContext().getString(R.string.disable_network_error_fixing_desc),
+        //        option -> mPlayerTweaksData.setNetworkErrorFixingDisabled(option.isSelected()),
+        //        mPlayerTweaksData.isNetworkErrorFixingDisabled()));
 
         // Oculus Quest fix: back button not closing the activity
         options.add(UiOptionItem.from(getContext().getString(R.string.oculus_quest_fix),

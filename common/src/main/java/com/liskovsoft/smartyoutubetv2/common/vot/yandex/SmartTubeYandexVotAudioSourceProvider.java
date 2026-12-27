@@ -41,11 +41,21 @@ public class SmartTubeYandexVotAudioSourceProvider implements YandexVotAudioSour
     @Nullable
     @Override
     public YandexVotAudioSource getAudioSource(@Nullable String videoId, @NonNull String videoUrl) throws Exception {
+        return getAudioSourceResult(videoId, videoUrl).getSource();
+    }
+
+    @NonNull
+    @Override
+    public YandexVotAudioSourceSelectionResult getAudioSourceResult(@Nullable String videoId, @NonNull String videoUrl) throws Exception {
         MediaItemFormatInfo info = formatInfoProvider.getFormatInfo(videoId, videoUrl);
         if (info == null) {
-            return null;
+            return YandexVotAudioSourceSelectionResult.rejected(
+                    YandexVotAudioSourceSelectionReason.NO_FORMAT_INFO,
+                    0,
+                    0
+            );
         }
-        return YandexVotAudioSourceSelector.fromMediaItemFormatInfo(info);
+        return YandexVotAudioSourceSelector.selectFromMediaItemFormatInfo(info);
     }
 
     @Nullable

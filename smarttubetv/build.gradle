@@ -27,10 +27,12 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2446
-        versionName "32.56"
+        versionCode 2492
+        versionName "33.02"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
+        buildConfigField "int", "OTA_QA_GENERATION", "0"
+        manifestPlaceholders = [voxApkVariant: "universal"]
 
         // More info: http://myhexaville.com/2017/03/10/android-multidex/
         // Additionally, you should extend your application from MultiDexApplication
@@ -39,9 +41,17 @@ android {
         // Trying to fix VerifyError/ClassNotFoundException
         multiDexKeepProguard file("multidex-keep.pro")
 
-        // The content of Universal apk
+        // The content of Universal apk (Production: ARM only; Lab/debug: includes x86_64)
         ndk {
-            abiFilters 'armeabi-v7a', 'arm64-v8a'
+            def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+            def labAbis = !isReleaseTask && (project.findProperty("voxLabAbis") == "true")
+            if (project.findProperty("voxArmV7Only") != "true") {
+                if (labAbis) {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                } else {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a'
+                }
+            }
         }
     }
 
@@ -51,10 +61,14 @@ android {
         abi {
             enable true
             reset()
-            // Note, Android could soon start warning users when they run 32-bit apps
-            //include 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a' //select ABIs to build APKs for
-            include 'armeabi-v7a', 'arm64-v8a', 'x86' // v7a main build, x86 for WSL, v8a for Pixel Tablet (no 32 bit support)
-            universalApk true //generate an additional APK that contains all the ABIs
+            def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+            def isArmV7Only = project.findProperty("voxArmV7Only") == "true"
+            def abis = isArmV7Only ? ['armeabi-v7a'] : ['armeabi-v7a', 'arm64-v8a', 'x86']
+            if (!isReleaseTask && !isArmV7Only && project.findProperty("voxLabAbis") == "true") {
+                abis.add('x86_64')
+            }
+            include(abis as String[])
+            universalApk(!isArmV7Only) //generate an additional APK that contains all the ABIs
         }
     }
 
@@ -65,6 +79,10 @@ android {
                 storePassword = keystoreProperties['storePassword']
                 keyAlias = keystoreProperties['keyAlias']
                 keyPassword = keystoreProperties['keyPassword']
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = true
             }
         }
     }
@@ -76,11 +94,21 @@ android {
             // minifyEnabled true
 
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            ndk {
+                if (project.findProperty("voxArmV7Only") != "true") {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'
+                }
+            }
         }
 
         debug {
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
+            }
+            ndk {
+                if (project.findProperty("voxArmV7Only") != "true") {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'
+                }
             }
         }
     }
@@ -90,10 +118,20 @@ android {
     // https://stackoverflow.com/questions/18332474/how-to-set-versionname-in-apk-filename-using-gradle
     applicationVariants.all { variant ->
         variant.outputs.all { output ->
+            if (variant.name == "stvotDebug") {
+                def labCode = project.findProperty("voxLabDebugVersionCode")
+                def labName = project.findProperty("voxLabDebugVersionName")
+                if (labCode != null) {
+                    output.versionCodeOverride = labCode.toString().toInteger()
+                }
+                if (labName != null) {
+                    output.versionNameOverride = labName.toString()
+                }
+            }
             def project = "SmartTube"
             def flavor = variant.productFlavors[-1].name.substring(2) // remove st prefix
             def buildType = variant.buildType.name.take(1)
-            def version = variant.versionName
+            def version = output.versionNameOverride ?: variant.versionName
             def arch = output.getFilter(com.android.build.OutputFile.ABI)
             arch = arch != null ? arch : "universal"
 
@@ -101,10 +139,45 @@ android {
 
             // gradle 4.6 migration
             output.outputFileName = new File(newApkName)
+
+            def variantMarker = arch
+            output.processManifestProvider.configure { task ->
+                task.doLast {
+                    def dirs = []
+                    if (task.hasProperty("multiApkManifestOutputDirectory")) {
+                        dirs.add(task.multiApkManifestOutputDirectory.get().asFile)
+                    } else if (task.hasProperty("manifestOutputDirectory")) {
+                        dirs.add(task.manifestOutputDirectory.get().asFile)
+                    }
+                    dirs.each { outDir ->
+                        if (outDir != null && outDir.exists()) {
+                            outDir.eachFileRecurse { f ->
+                                if (f.name == "AndroidManifest.xml") {
+                                    def splitName = f.parentFile?.name
+                                    def marker = (splitName in ['arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64', 'universal']) ? splitName : variantMarker
+                                    def text = f.getText("UTF-8")
+                                    if (text.contains('com.liskovsoft.smartyoutubetv2.VOX_APK_VARIANT')) {
+                                        def updated = text.replaceAll(
+                                            /(<meta-data[^>]*android:name="com\.liskovsoft\.smartyoutubetv2\.VOX_APK_VARIANT"[^>]*android:value=")[^"]*(")/,
+                                            "\$1${marker}\$2"
+                                        )
+                                        if (updated != text) {
+                                            f.write(updated, "UTF-8")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     packagingOptions {
+        // Avoid duplicate .proto source files from :common and :exoplayer-library-sabr
+        exclude 'sabr/**/*.proto'
+        exclude 'misc/**/*.proto'
         // openvpn module fix: More than one file was found with OS independent path 'META-INF/com.android.tools/proguard/coroutines.pro'
         //exclude 'META-INF/com.android.tools/proguard/coroutines.pro'
         // Not working!
@@ -157,9 +230,59 @@ android {
             versionCode customVersionCode ? customVersionCode.toInteger() : (baseCode * 1000 + votPatch)
 
             manifestPlaceholders = [YANDEX_CLIENT_ID: "a80318baa39742079143855c77b13709"]
+            buildConfigField "int", "OTA_QA_GENERATION", "0"
             if (keystorePropertiesFile.exists()) {
                 signingConfig signingConfigs.release
             }
+        }
+        stvotqa {
+            applicationId "io.github.kiryuhak.smarttubevot.qa"
+            minSdkVersion 21
+            targetSdkVersion project.properties.compileSdkVersion
+            matchingFallbacks = ['stvot', 'ststable']
+
+            versionCode 2492036
+            versionName "33.02-vox.14"
+
+            manifestPlaceholders = [YANDEX_CLIENT_ID: "a80318baa39742079143855c77b13709"]
+            buildConfigField "int", "OTA_QA_GENERATION", "0"
+        }
+        stotaqa {
+            applicationId "io.github.kiryuhak.smarttubevot.otaqa"
+            minSdkVersion 21
+            targetSdkVersion project.properties.compileSdkVersion
+            matchingFallbacks = ['stvot', 'ststable']
+
+            def qaGen = (project.findProperty("voxQaGeneration") ?: "1").toString()
+            def defaultQaSuffix = "-vox.9." + qaGen + "-otaqa." + qaGen
+            def customVersionName = project.findProperty("voxQaVersionName")
+            def customVersionCode = project.findProperty("voxQaVersionCode")
+
+            def effectiveVersionName = customVersionName ?: (defaultConfig.versionName + defaultQaSuffix)
+            versionName effectiveVersionName
+
+            // Monotonic QA version codes: 2446091 (gen 1), 2446092 (gen 2), 2446093 (gen 3)
+            def baseCode = defaultConfig.versionCode
+            def qaCode = baseCode * 1000 + 90 + qaGen.toInteger()
+            versionCode customVersionCode ? customVersionCode.toInteger() : qaCode
+
+            manifestPlaceholders = [YANDEX_CLIENT_ID: "a80318baa39742079143855c77b13709"]
+            buildConfigField "int", "OTA_QA_GENERATION", "${qaGen}"
+            if (keystorePropertiesFile.exists()) {
+                signingConfig signingConfigs.release
+            }
+        }
+        stvotqa {
+            applicationId "io.github.kiryuhak.smarttubevot.qa"
+            minSdkVersion 21
+            targetSdkVersion project.properties.compileSdkVersion
+            matchingFallbacks = ['stvot', 'ststable']
+
+            versionCode 2492036
+            versionName "33.02-vox.14"
+
+            manifestPlaceholders = [YANDEX_CLIENT_ID: "a80318baa39742079143855c77b13709"]
+            buildConfigField "int", "OTA_QA_GENERATION", "0"
         }
         stfdroid {
             applicationId "app.smarttube.fdroid"
@@ -168,8 +291,23 @@ android {
 
             // The content of Universal apk
             ndk {
-                abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'
+                if (project.findProperty("voxArmV7Only") != "true") {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86'
+                }
             }
+        }
+    }
+
+    sourceSets {
+        stotaqa {
+            java.srcDirs = ['src/stvot/java']
+            res.srcDirs = ['src/stotaqa/res']
+            manifest.srcFile 'src/stotaqa/AndroidManifest.xml'
+        }
+        stvotqa {
+            java.srcDirs = ['src/stvot/java']
+            res.srcDirs = ['src/stvotqa/res']
+            manifest.srcFile 'src/stvotqa/AndroidManifest.xml'
         }
     }
 }
@@ -177,6 +315,8 @@ android {
 dependencies {
     implementation fileTree(include: ['*.jar'], dir: 'libs')
 	stvotImplementation "com.yandex.android:authsdk:3.1.3"
+	stotaqaImplementation "com.yandex.android:authsdk:3.1.3"
+	stvotqaImplementation "com.yandex.android:authsdk:3.1.3"
 
     implementation 'androidx.leanback:leanback:' + leanbackXVersion
     implementation 'androidx.leanback:leanback-preference:' + leanbackXVersion
@@ -240,4 +380,6 @@ dependencies {
 
     // ByeByeDPI fix
     implementation 'org.conscrypt:conscrypt-android:' + conscryptVersion
+
+    implementation 'androidx.work:work-runtime:' + workVersion
 }

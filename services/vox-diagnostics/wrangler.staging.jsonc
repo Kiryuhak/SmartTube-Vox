@@ -1,0 +1,46 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vox-diagnostics-staging",
+  "workers_dev": true,
+  "main": "src/staging_worker.mjs",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "OAUTH_STORAGE",
+        "class_name": "StagingOAuthDurableObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "StagingOAuthDurableObject"
+      ]
+    }
+  ],
+  "vars": {
+    "ENVIRONMENT": "staging",
+    "READ_ONLY_MODE": "true",
+    "OWNER_GATE_B_STATUS": "OWNER_GATE_B_AUTHORIZED_CONDITIONAL",
+    "WRITE_GATE_ENFORCED": "true",
+    "ALLOW_PRODUCTION_MUTATION": "false",
+    "NO_PROD_D1": "true",
+    "NO_PROD_KV": "true",
+    "NO_PROD_R2": "true",
+    "NO_PROD_WORKER_ROUTES": "true",
+    "SYNTHETIC_ONLY": "true",
+    "OWNER_AUTH_PROVIDER": "github",
+    "OWNER_GITHUB_USER_ID": "51201790",
+    "OWNER_GITHUB_LOGIN": "Kiryuhak",
+    "ALLOWED_CLIENT_IDS": "chatgpt_custom_mcp_client,chatgpt-client,staging_dashboard_client,vox_mcp_client,staging_test_client_lr,staging_test_client_id,chatgpt-custom-mcp-client,vox-chatgpt-mcp-staging",
+    "ALLOWED_REDIRECT_URIS": "https://chatgpt.com/connector_platform_oauth_redirect,https://chatgpt.com/api/v1/plugins/oauth/callback,https://chat.openai.com/aip/callback,https://chatgpt.com/api/mcp/callback,http://localhost:8791/callback,http://localhost:8792/callback,https://staging.smarttube.app/oauth/callback"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

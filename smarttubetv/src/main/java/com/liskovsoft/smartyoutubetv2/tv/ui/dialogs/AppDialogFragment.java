@@ -4,6 +4,7 @@ import android.app.Fragment;
 import android.app.FragmentTransaction;
 import android.content.Context;
 import android.os.Bundle;
+import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -19,6 +20,7 @@ import androidx.preference.PreferenceScreen;
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionCategory;
+import com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.AppDialogPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.AppDialogView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
@@ -34,7 +36,9 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.dialogs.other.StringListPreferenceDi
 import com.liskovsoft.smartyoutubetv2.tv.ui.mod.leanback.preference.LeanbackListPreferenceDialogFragment;
 import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 
 @SuppressWarnings("deprecation")
 public class AppDialogFragment extends LeanbackSettingsFragment implements AppDialogView {
@@ -314,6 +318,7 @@ public class AppDialogFragment extends LeanbackSettingsFragment implements AppDi
         private AppPreferenceManager mManager;
         private CharSequence mTitle;
         private boolean mIsTransparent;
+        private final Map<OptionItem, Preference> mSingleButtonPreferences = new IdentityHashMap<>();
 
         @Override
         public void onCreatePreferences(Bundle bundle, String s) {
@@ -351,10 +356,45 @@ public class AppDialogFragment extends LeanbackSettingsFragment implements AppDi
         }
 
         private void addPreferences(PreferenceScreen screen) {
+            mSingleButtonPreferences.clear();
             if (mCategories != null) {
                 for (OptionCategory category : mCategories) {
                     if (category.options != null) {
-                        screen.addPreference(mManager.createPreference(category));
+                        Preference pref = mManager.createPreference(category);
+                        screen.addPreference(pref);
+                        if (category.type == OptionCategory.TYPE_SINGLE_BUTTON
+                                && !category.options.isEmpty()
+                                && pref != null) {
+                            mSingleButtonPreferences.put(category.options.get(0), pref);
+                        }
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            syncSingleButtonSummaries();
+        }
+
+        private void syncSingleButtonSummaries() {
+            if (getPreferenceScreen() == null || mSingleButtonPreferences.isEmpty()) {
+                return;
+            }
+            for (Map.Entry<OptionItem, Preference> entry : mSingleButtonPreferences.entrySet()) {
+                OptionItem item = entry.getKey();
+                Preference pref = entry.getValue();
+                if (item != null && pref != null) {
+                    if (!TextUtils.equals(pref.getTitle(), item.getTitle())) {
+                        pref.setTitle(item.getTitle());
+                    }
+                    CharSequence newSummary = item.getDescription();
+                    if (!TextUtils.equals(pref.getSummary(), newSummary)) {
+                        pref.setSummary(newSummary);
+                    }
+                    if (pref.isEnabled() != item.isEnabled()) {
+                        pref.setEnabled(item.isEnabled());
                     }
                 }
             }

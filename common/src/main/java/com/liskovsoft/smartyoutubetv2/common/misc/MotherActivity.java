@@ -70,6 +70,7 @@ public class MotherActivity extends FragmentActivity {
         //    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         //}
         super.onCreate(savedInstanceState);
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaUpdateManager.reconcilePendingInstallOnStartup(this);
 
         Log.d(TAG, "Starting %s...", this.getClass().getSimpleName());
 
@@ -136,10 +137,24 @@ public class MotherActivity extends FragmentActivity {
         }
 
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(this)
+                        .recordKeyAction(event.getKeyCode(), event.getAction(), getClass().getSimpleName(), null, null);
+            } catch (Throwable ignored) {
+            }
             boolean isKeepScreenOff = mScreensaverManager.isScreenOff() && Helpers.equalsAny(event.getKeyCode(),
                     new int[]{KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN});
             if (!isKeepScreenOff) {
-                mScreensaverManager.enable();
+                if (Helpers.equalsAny(event.getKeyCode(), new int[]{
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_BACK
+                })) {
+                    mScreensaverManager.disableChecked();
+                } else {
+                    mScreensaverManager.enableChecked();
+                }
             }
         }
 
@@ -220,10 +235,15 @@ public class MotherActivity extends FragmentActivity {
 
         // Restore this activity's screensaver policy after returning to the foreground.
         mScreensaverManager.resume();
+
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaUpdateManager.reconcilePendingInstallOnStartup(this);
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.VoxOtaUpdateManager.instance(this).resumePendingInstallIfPermitted();
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.onHostResumed(this);
     }
 
     @Override
     protected void onPause() {
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.onHostPaused(this);
         super.onPause();
 
         // Stop managing the screensaver so a paused activity cannot keep the display awake.
@@ -246,6 +266,7 @@ public class MotherActivity extends FragmentActivity {
 
     @Override
     protected void onDestroy() {
+        com.liskovsoft.smartyoutubetv2.common.vox.ota.hud.VoxOtaHudPresenter.onHostDestroyed(this);
         if (mScreensaverManager != null) {
             mScreensaverManager.cleanup();
         }

@@ -1,3 +1,7 @@
+plugins {
+    id "com.google.protobuf" version "0.9.5"
+}
+
 apply from: gradle.ext.sharedModulesConstants
 apply plugin: 'kotlin-android'
 apply plugin: 'com.android.library'
@@ -11,7 +15,14 @@ android {
 
     compileSdkVersion project.properties.compileSdkVersion
     buildToolsVersion project.properties.buildToolsVersion
-    testOptions.unitTests.includeAndroidResources = true
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+            all {
+                maxHeapSize = "2048m"
+            }
+        }
+    }
 
     defaultConfig {
         minSdkVersion project.properties.minSdkVersion
@@ -63,6 +74,12 @@ android {
         stvot {
             matchingFallbacks = ['ststable']
         }
+        stotaqa {
+            matchingFallbacks = ['stvot', 'ststable']
+        }
+        stvotqa {
+            matchingFallbacks = ['stvot', 'ststable']
+        }
         ststable {}
         stfdroid {}
     }
@@ -74,6 +91,7 @@ dependencies {
     implementation 'androidx.appcompat:appcompat:' + appCompatXVersion
     testImplementation 'junit:junit:' + junitVersion
     testImplementation 'org.robolectric:robolectric:4.8.2'
+    testImplementation 'org.json:json:20180813'
 
     implementation project(':sharedutils')
     implementation project(':fragment-1.1.0')
@@ -89,6 +107,12 @@ dependencies {
     implementation project(':exoplayer-library')
     implementation project(':exoplayer-extension-okhttp')
     implementation project(':exoplayer-extension-cronet')
+
+    implementation 'androidx.media3:media3-exoplayer:1.2.1'
+    implementation 'androidx.media3:media3-common:1.2.1'
+    implementation 'androidx.media3:media3-datasource:1.2.1'
+    implementation 'androidx.media3:media3-extractor:1.2.1'
+    implementation 'com.google.protobuf:protobuf-javalite:3.17.3'
 
     // implementation 'com.amazon.android:exoplayer:' + amazonExoplayerVersion
     // implementation 'com.amazon.android:extension-okhttp:' + amazonExoplayerVersion
@@ -120,4 +144,20 @@ dependencies {
     implementation project(':appupdatechecker2')
 
     implementation project(':slidableactivity') // https://github.com/r0adkll/Slidr
+    implementation 'com.android.tools.build:apksig:7.4.2'
+}
+
+protobuf {
+    protoc {
+        artifact = 'com.google.protobuf:protoc:3.17.3'
+    }
+    generateProtoTasks {
+        all().configureEach { task ->
+            task.builtins {
+                java {
+                    option "lite"
+                }
+            }
+        }
+    }
 }

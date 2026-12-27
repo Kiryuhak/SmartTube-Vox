@@ -66,6 +66,7 @@ import io.reactivex.disposables.Disposable;
 public class AppDialogUtil {
     private static final String TAG = AppDialogUtil.class.getSimpleName();
     private static final int VIDEO_BUFFER_ID = 134;
+    private static final int VIDEO_TRANSPORT_ID = 152;
     private static final int BACKGROUND_PLAYBACK_ID = 135;
     private static final int VIDEO_PRESETS_ID = 136;
     private static final int AUDIO_DELAY_ID = 137;
@@ -310,6 +311,59 @@ public class AppDialogUtil {
                 !isPresetSelection));
 
         return result;
+    }
+
+    public static OptionCategory createVideoTransportCategory(Context context) {
+        return createVideoTransportCategory(context, () -> {});
+    }
+
+    public static OptionCategory createVideoTransportCategory(Context context, Runnable onSelected) {
+        PlayerTweaksData tweaksData = PlayerTweaksData.instance(context);
+        List<OptionItem> options = new ArrayList<>();
+        int current = tweaksData.getVideoTransportPreference();
+
+        options.add(UiOptionItem.from(
+                context.getString(R.string.vox_video_transport_auto),
+                context.getString(R.string.vox_video_transport_auto_desc),
+                item -> {
+                    tweaksData.setVideoTransportPreference(PlayerTweaksData.VIDEO_TRANSPORT_AUTO);
+                    if (onSelected != null) {
+                        onSelected.run();
+                    }
+                },
+                current == PlayerTweaksData.VIDEO_TRANSPORT_AUTO
+        ));
+
+        options.add(UiOptionItem.from(
+                context.getString(R.string.vox_video_transport_dash),
+                context.getString(R.string.vox_video_transport_dash_desc),
+                item -> {
+                    tweaksData.setVideoTransportPreference(PlayerTweaksData.VIDEO_TRANSPORT_DASH);
+                    if (onSelected != null) {
+                        onSelected.run();
+                    }
+                },
+                current == PlayerTweaksData.VIDEO_TRANSPORT_DASH
+        ));
+
+        options.add(UiOptionItem.from(
+                context.getString(R.string.vox_video_transport_sabr),
+                context.getString(R.string.vox_video_transport_sabr_desc),
+                item -> {
+                    tweaksData.setVideoTransportPreference(PlayerTweaksData.VIDEO_TRANSPORT_SABR);
+                    if (onSelected != null) {
+                        onSelected.run();
+                    }
+                },
+                current == PlayerTweaksData.VIDEO_TRANSPORT_SABR
+        ));
+
+        return OptionCategory.from(
+                VIDEO_TRANSPORT_ID,
+                OptionCategory.TYPE_RADIO_LIST,
+                context.getString(R.string.vox_video_transport_preference),
+                options
+        );
     }
 
     public static OptionCategory createVideoBufferCategory(Context context) {
@@ -562,6 +616,14 @@ public class AppDialogUtil {
                     callback.run();
                 },
                 votData.isPreferYoutubeAutoDub()));
+        toggles.add(UiOptionItem.from(
+                context.getString(R.string.vox_adaptive_audio_title),
+                context.getString(R.string.vox_adaptive_audio_desc),
+                optionItem -> {
+                    votData.setSmartDuckingEnabled(optionItem.isSelected());
+                    callback.run();
+                },
+                votData.isSmartDuckingEnabled()));
         if (votData.hasOAuthToken()) {
             toggles.add(UiOptionItem.from(
                     context.getString(R.string.vot_lively_voice),
@@ -574,8 +636,41 @@ public class AppDialogUtil {
         }
         OptionCategory original = createVotOriginalVolumeCategory(context, callback);
         OptionCategory translation = createVotTranslationVolumeCategory(context, callback);
+
+        List<OptionItem> targetLangOptions = new ArrayList<>();
+        String currentTarget = votData.getTargetLanguage();
+        if (currentTarget == null || currentTarget.isEmpty()) {
+            currentTarget = "ru";
+        }
+        final String effectiveTarget = currentTarget;
+        targetLangOptions.add(UiOptionItem.from(
+                "Русский (ru)",
+                option -> {
+                    votData.setTargetLanguage("ru");
+                    callback.run();
+                },
+                "ru".equalsIgnoreCase(effectiveTarget)
+        ));
+        targetLangOptions.add(UiOptionItem.from(
+                "Қазақша (kk)",
+                option -> {
+                    votData.setTargetLanguage("kk");
+                    callback.run();
+                },
+                "kk".equalsIgnoreCase(effectiveTarget)
+        ));
+        targetLangOptions.add(UiOptionItem.from(
+                "English (en)",
+                option -> {
+                    votData.setTargetLanguage("en");
+                    callback.run();
+                },
+                "en".equalsIgnoreCase(effectiveTarget)
+        ));
+
         String title = context.getString(R.string.vot_mix_menu_title);
         presenter.appendCheckedCategory(context.getString(R.string.vot_mix_options), toggles);
+        presenter.appendRadioCategory(context.getString(R.string.vot_target_language), targetLangOptions);
         presenter.appendRadioCategory(original.title, original.options);
         presenter.appendRadioCategory(translation.title, translation.options);
         presenter.showDialog(title);
@@ -916,7 +1011,7 @@ public class AppDialogUtil {
                     playerData.setSpeedPerVideoEnabled(false);
                     playerData.setSpeedPerChannelEnabled(false);
                 },
-                !playerData.isAllSpeedEnabled() && !playerData.isSpeedPerVideoEnabled()));
+                !playerData.isAllSpeedEnabled() && !playerData.isSpeedPerVideoEnabled() && !playerData.isSpeedPerChannelEnabled()));
 
         options.add(UiOptionItem.from(context.getString(R.string.player_remember_speed_all),
                 optionItem -> playerData.setAllSpeedEnabled(true),
@@ -927,7 +1022,7 @@ public class AppDialogUtil {
                 playerData.isSpeedPerVideoEnabled()));
 
         options.add(UiOptionItem.from(context.getString(R.string.player_speed_per_channel),
-                option -> playerData.setSpeedPerChannelEnabled(option.isSelected()),
+                optionItem -> playerData.setSpeedPerChannelEnabled(true),
                 playerData.isSpeedPerChannelEnabled()));
 
         String title = context.getString(R.string.player_remember_speed);
@@ -994,29 +1089,47 @@ public class AppDialogUtil {
         PlayerTweaksData playerTweaksData = PlayerTweaksData.instance(context);
         List<OptionItem> options = new ArrayList<>();
 
-        options.add(UiOptionItem.from(context.getString(R.string.network_engine_auto),
+        String autoRec = com.liskovsoft.smartyoutubetv2.common.vox.network.VoxNetworkEngineProbe.getAutoRecommendation();
+        String cronetStatus = com.liskovsoft.smartyoutubetv2.common.vox.network.VoxNetworkEngineProbe.getCronetStatus();
+        String okHttpStatus = com.liskovsoft.smartyoutubetv2.common.vox.network.VoxNetworkEngineProbe.getOkHttpStatus();
+
+        options.add(UiOptionItem.from(context.getString(R.string.network_engine_auto) + " — " + autoRec,
                 context.getString(R.string.default_stack_desc),
                 option -> {
                     playerTweaksData.setPlayerDataSource(PlayerTweaksData.PLAYER_DATA_SOURCE_DEFAULT);
-                    onModeSelected.run();
+                    playerTweaksData.clearRuntimeFallbackEngine();
+                    MessageHelpers.showMessage(context, R.string.network_engine_applied_on_next);
+                    if (onModeSelected != null) {
+                        onModeSelected.run();
+                    }
                 },
                 playerTweaksData.getPlayerDataSource() == PlayerTweaksData.PLAYER_DATA_SOURCE_DEFAULT));
 
-        options.add(UiOptionItem.from("Cronet",
+        options.add(UiOptionItem.from("Cronet — " + cronetStatus,
                 context.getString(R.string.cronet_desc),
                 option -> {
                     playerTweaksData.setPlayerDataSource(PlayerTweaksData.PLAYER_DATA_SOURCE_CRONET);
-                    onModeSelected.run();
+                    playerTweaksData.clearRuntimeFallbackEngine();
+                    MessageHelpers.showMessage(context, R.string.network_engine_applied_on_next);
+                    if (onModeSelected != null) {
+                        onModeSelected.run();
+                    }
                 },
                 playerTweaksData.getPlayerDataSource() == PlayerTweaksData.PLAYER_DATA_SOURCE_CRONET));
 
-        options.add(UiOptionItem.from("OkHttp",
+        options.add(UiOptionItem.from("OkHttp — " + okHttpStatus,
                 context.getString(R.string.okhttp_desc),
                 option -> {
                     playerTweaksData.setPlayerDataSource(PlayerTweaksData.PLAYER_DATA_SOURCE_OKHTTP);
-                    onModeSelected.run();
+                    playerTweaksData.clearRuntimeFallbackEngine();
+                    MessageHelpers.showMessage(context, R.string.network_engine_applied_on_next);
+                    if (onModeSelected != null) {
+                        onModeSelected.run();
+                    }
                 },
                 playerTweaksData.getPlayerDataSource() == PlayerTweaksData.PLAYER_DATA_SOURCE_OKHTTP));
+
+        com.liskovsoft.smartyoutubetv2.common.vox.network.VoxNetworkEngineProbe.runProbe(context, null);
 
         return OptionCategory.from(
                 PLAYER_ENGINE_ID,

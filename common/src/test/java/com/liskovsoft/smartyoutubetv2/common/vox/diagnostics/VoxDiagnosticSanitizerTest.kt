@@ -13,9 +13,9 @@ class VoxDiagnosticSanitizerTest {
 
     @Test
     fun testSanitizeBearerToken() {
-        val input = "Authorization: Bearer ya29.a0AfH6SMB_secretToken12345"
+        val input = "Authorization: Bearer REDACTED_ACCESS_TOKEN"
         val result = VoxDiagnosticSanitizer.sanitize(input)
-        assertFalse(result.contains("ya29.a0AfH6SMB_secretToken12345"))
+        assertFalse(result.contains("REDACTED_ACCESS_TOKEN"))
         assertTrue(result.contains("[REDACTED]"))
     }
 
@@ -119,7 +119,7 @@ class VoxDiagnosticSanitizerTest {
     fun testIsSafePayloadRejectsDangerousKeys() {
         val dirtyJson = JSONObject().apply {
             put("schema", "vox-diagnostic-report-v2")
-            put("access_token", "ya29.secret")
+            put("access_token", "REDACTED_ACCESS_TOKEN")
         }.toString()
 
         assertFalse(VoxDiagnosticSanitizer.isSafePayload(dirtyJson))
@@ -139,7 +139,7 @@ class VoxDiagnosticSanitizerTest {
         val dirtyJson = JSONObject().apply {
             put("schema", "vox-diagnostic-report-v2")
             put("model", "MiBox4")
-            put("access_token", "ya29.secret")
+            put("access_token", "REDACTED_ACCESS_TOKEN")
             put("cookie", "session_id=123")
             put("nested", JSONObject().apply {
                 put("password", "p@ss")

@@ -34,6 +34,11 @@ import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.youtubeapi.service.YouTubeServiceManager;
 
 import io.reactivex.disposables.Disposable;
+import com.liskovsoft.smartyoutubetv2.common.vox.shorts.VoxShortsAutoNextController;
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory;
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode;
+import com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger;
+import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 
 public class VideoLoaderController extends BasePlayerController {
     private static final String TAG = VideoLoaderController.class.getSimpleName();
@@ -42,8 +47,15 @@ public class VideoLoaderController extends BasePlayerController {
     private Video mPendingVideo;
     private SuggestionsController mSuggestionsController;
     private ErrorFixerController mErrorFixerController;
+    private boolean mSabrCooldownActive = false;
+    private boolean mForceSabrFallback = false;
+    private boolean mIsSabrPlaying = false;
+    private boolean mIsDashPlaying = false;
+    private int mEmptyFormatRetryCount = 0;
+    private String mLastVideoId;
     private Disposable mFormatInfoAction;
     private MediaItemFormatInfo mFormatInfo;
+    private int mMetadataSyncRetryCount;
     private final Runnable mReloadVideo = () -> {
         getMainController().onNewVideo(getVideo());
     };
@@ -77,12 +89,33 @@ public class VideoLoaderController extends BasePlayerController {
     public void onInit() {
         mSuggestionsController = getController(SuggestionsController.class);
         mErrorFixerController = getController(ErrorFixerController.class);
+        VoxShortsAutoNextController.getINSTANCE().setOnEnsureFocus(() -> {
+            if (getPlayer() != null) {
+                getPlayer().ensureFocus();
+            }
+            return kotlin.Unit.INSTANCE;
+        });
     }
 
     @Override
     public void onNewVideo(Video item) {
         if (item == null) {
             return;
+        }
+
+        boolean isSameVideo = mLastVideoId != null && mLastVideoId.equals(item.videoId);
+        mLastVideoId = item.videoId;
+
+        mMetadataSyncRetryCount = 0;
+        if (!isSameVideo) {
+            mSabrCooldownActive = false;
+            mForceSabrFallback = false;
+            mEmptyFormatRetryCount = 0;
+        }
+        mIsSabrPlaying = false;
+        mIsDashPlaying = false;
+        if (VoxShortsAutoNextController.getINSTANCE().isShort(item)) {
+            VoxShortsAutoNextController.getINSTANCE().onNewShort(item);
         }
 
         item.isShuffled = false;
@@ -96,6 +129,7 @@ public class VideoLoaderController extends BasePlayerController {
         if (getPlayer() != null && getPlayer().isEngineInitialized()) { // player is initialized
             // Fix improperly resized video after exit from PIP (Device Formuler Z8 Pro)
             loadVideo(item); // force play immediately even the same video
+            getPlayer().ensureFocus();
         } else {
             mPendingVideo = item;
         }
@@ -118,6 +152,16 @@ public class VideoLoaderController extends BasePlayerController {
     }
 
     @Override
+    public void onPause() {
+        Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine);
+    }
+
+    @Override
+    public void onFinish() {
+        disposeActions();
+    }
+
+    @Override
     public void onVideoLoaded(Video video) {
         if (getPlayer() == null) {
             return;
@@ -130,6 +174,14 @@ public class VideoLoaderController extends BasePlayerController {
 
     @Override
     public boolean onPreviousClicked() {
+        if (VoxShortsAutoNextController.getINSTANCE().isShort(getVideo())) {
+            VoxShortsAutoNextController.getINSTANCE().onManualPrevious(getVideo(), () -> {
+                loadPrevious();
+                return kotlin.Unit.INSTANCE;
+            });
+            return true;
+        }
+
         loadPrevious();
 
         return true;
@@ -139,6 +191,11 @@ public class VideoLoaderController extends BasePlayerController {
     public boolean onNextClicked() {
         if (getGeneralData().isChildModeEnabled()) {
             onPlayEnd();
+        } else if (VoxShortsAutoNextController.getINSTANCE().isShort(getVideo())) {
+            VoxShortsAutoNextController.getINSTANCE().onManualNext(getVideo(), () -> {
+                loadNext();
+                return kotlin.Unit.INSTANCE;
+            });
         } else {
             loadNext();
         }
@@ -166,6 +223,9 @@ public class VideoLoaderController extends BasePlayerController {
         Video next = mSuggestionsController.getNext();
 
         if (next != null) {
+            if (VoxShortsAutoNextController.getINSTANCE().isShort(getVideo())) {
+                VoxShortsAutoNextController.getINSTANCE().onNextResolved(next, VoxShortsAutoNextController.getINSTANCE().getCurrentGeneration());
+            }
             openVideoInt(next);
         } else {
             waitMetadataSync(getVideo(), true);
@@ -184,6 +244,19 @@ public class VideoLoaderController extends BasePlayerController {
 
         if (getVideo() != null && getVideo().isLocal) {
             checkOfferDeleteWatched(getVideo());
+        }
+
+        Video video = getVideo();
+        if (VoxShortsAutoNextController.getINSTANCE().isShort(video) && !getPlayerTweaksData().isLoopShortsEnabled()) {
+            long gen = VoxShortsAutoNextController.getINSTANCE().getCurrentGeneration();
+            boolean accepted = VoxShortsAutoNextController.getINSTANCE().onShortEnded(video, gen, () -> {
+                loadNext();
+                return kotlin.Unit.INSTANCE;
+            });
+            if (!accepted) {
+                return;
+            }
+            return;
         }
 
         // Stop the playback if the user is browsing options or reading comments
@@ -242,17 +315,39 @@ public class VideoLoaderController extends BasePlayerController {
             return;
         }
 
-        if (current.nextMediaItem != null) {
-            openVideoInt(Video.from(current.nextMediaItem));
-        } else if (!current.isSynced) { // Maybe there's nothing left. E.g. when casting from phone
-            // Wait in a loop while suggestions have been loaded...
-            if (showLoadingMsg) {
-                MessageHelpers.showMessage(getContext(), R.string.wait_data_loading);
+        Video next = mSuggestionsController.getNext();
+        if (next != null) {
+            if (VoxShortsAutoNextController.getINSTANCE().isShort(current)) {
+                VoxShortsAutoNextController.getINSTANCE().onNextResolved(next, VoxShortsAutoNextController.getINSTANCE().getCurrentGeneration());
             }
-            // Short videos next fix (suggestions aren't loaded yet)
-            boolean isEnded = getPlayer() != null && Math.abs(getPlayer().getDurationMs() - getPlayer().getPositionMs()) < 100;
-            if (isEnded) {
-                Utils.postDelayed(mMetadataSync, 1_000);
+            mMetadataSyncRetryCount = 0;
+            openVideoInt(next);
+            return;
+        }
+
+        if (current.nextMediaItem != null) {
+            mMetadataSyncRetryCount = 0;
+            openVideoInt(Video.from(current.nextMediaItem));
+        } else if (!current.isSynced || VoxShortsAutoNextController.getINSTANCE().isShort(current)) {
+            if (mMetadataSyncRetryCount < VoxShortsAutoNextController.MAX_RETRY) {
+                mMetadataSyncRetryCount++;
+                if (showLoadingMsg) {
+                    MessageHelpers.showMessage(getContext(), R.string.wait_data_loading);
+                }
+                boolean isEnded = getPlayer() != null && Math.abs(getPlayer().getDurationMs() - getPlayer().getPositionMs()) < 500;
+                if (isEnded) {
+                    Utils.postDelayed(mMetadataSync, 500);
+                }
+            } else {
+                mMetadataSyncRetryCount = 0;
+                if (VoxShortsAutoNextController.getINSTANCE().isShort(current)) {
+                    VoxShortsAutoNextController.getINSTANCE().onFeedEnd(VoxShortsAutoNextController.getINSTANCE().getCurrentGeneration(), () -> {
+                        if (getPlayer() != null) {
+                            getPlayer().showProgressBar(false);
+                        }
+                        return kotlin.Unit.INSTANCE;
+                    });
+                }
             }
         }
     }
@@ -310,6 +405,8 @@ public class VideoLoaderController extends BasePlayerController {
                         com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.OFFLINE_PLAYBACK_OPENED,
                         "Offline playback opened"
                 );
+                mIsSabrPlaying = false;
+        mIsDashPlaying = false;
                 getPlayer().openUrlList(java.util.Collections.singletonList(mediaUrl));
                 getPlayer().setTitle(video.getTitle());
                 getPlayer().showProgressBar(false);
@@ -325,8 +422,14 @@ public class VideoLoaderController extends BasePlayerController {
         disposeActions();
 
         ServiceManager service = YouTubeServiceManager.instance();
+        service.allowRestrictedVideos(!getGeneralData().isChildModeEnabled());
         MediaItemService mediaItemManager = service.getMediaItemService();
-        mFormatInfoAction = mediaItemManager.getFormatInfoObserve(video.videoId)
+        com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver resolver =
+                com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver.instance();
+        com.liskovsoft.smartyoutubetv2.common.vox.playback.VoxMediaServiceFastStartResolver.ScopeKey scope =
+                resolver.resolveScope(getContext(), video.videoId);
+        mFormatInfoAction = resolver
+                .resolveFormatInfoObserve(scope, () -> mediaItemManager.getFormatInfoObserve(video.videoId))
                 .subscribe(this::processFormatInfo,
                            error -> {
                                getPlayer().showProgressBar(false);
@@ -350,6 +453,9 @@ public class VideoLoaderController extends BasePlayerController {
         String bgImageUrl = null;
 
         getVideo().sync(formatInfo);
+        if (getPlayer() != null) {
+            getPlayer().setVideo(getVideo());
+        }
 
         // Fix stretched video for a couple milliseconds (before the onVideoSizeChanged gets called)
         applyAspectRatio(formatInfo);
@@ -378,34 +484,119 @@ public class VideoLoaderController extends BasePlayerController {
             //} else { // 18+ video or the video is hidden/removed
             //    scheduleNextVideoTimer(5_000);
             //}
-        } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats()) {
-            Log.d(TAG, "Loading regular video in dash format...");
-
-            if (getPlayerTweaksData().isHighBitrateFormatsEnabled() && formatInfo.hasExtendedHlsFormats()) {
-                player.openMerged(formatInfo, formatInfo.getHlsManifestUrl());
-            } else {
-                player.openDash(formatInfo);
-            }
-        } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsSabrFormats() && !formatInfo.isLive()) { // TODO: SABR live not implemented yet
-            Log.d(TAG, "Loading video in sabr format...");
-            player.openSabr(formatInfo);
-        } else if (acceptDashLive(formatInfo)) {
-            Log.d(TAG, "Loading live video (current or past live stream) in dash format...");
-            player.openDashUrl(formatInfo.getDashManifestUrl());
-        } else if (formatInfo.isLive() && formatInfo.containsHlsUrl()) {
-            Log.d(TAG, "Loading live video (current or past live stream) in hls format...");
-            player.openHlsUrl(formatInfo.getHlsManifestUrl());
-        } else if (formatInfo.containsUrlFormats()) {
-            Log.d(TAG, "Loading url list video. This is always LQ...");
-            player.openUrlList(formatInfo.createUrlList());
         } else {
-            Log.d(TAG, "Empty format info received. Seems future live translation. No video data to pass to the player.");
-            player.setTitle(formatInfo.getPlayabilityReason());
-            player.showProgressBar(false);
-            mSuggestionsController.loadSuggestions(getVideo());
-            bgImageUrl = getVideo().getBackgroundUrl();
-            player.showOverlay(true);
-            reloadVideo(30 * 1_000);
+            boolean isLiveOrDvr = formatInfo.isLive() || formatInfo.isLiveContent() || (getVideo() != null && getVideo().isLive) || isPlayerLiveOrDynamic();
+            boolean sabrEligible = acceptAdaptiveFormats(formatInfo) && formatInfo.containsSabrFormats() && !isLiveOrDvr;
+            if (sabrEligible) {
+                VoxSafeLogger.info(VoxLogCategory.PLAYER, VoxLogCode.SABR_ELIGIBLE, "SABR VOD format eligible");
+            }
+            int transportPref = getPlayerTweaksData().getVideoTransportPreference();
+            boolean autoFallbackToSabr = (transportPref == PlayerTweaksData.VIDEO_TRANSPORT_AUTO && mForceSabrFallback);
+            boolean shouldPlaySabr = (transportPref == PlayerTweaksData.VIDEO_TRANSPORT_SABR || autoFallbackToSabr)
+                    && sabrEligible && !mSabrCooldownActive;
+            String diagRoute = shouldPlaySabr ? "SABR"
+                    : (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR && !autoFallbackToSabr) ? "DASH_OR_MERGED"
+                    : (sabrEligible && !mSabrCooldownActive && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_DASH) ? "SABR_FALLBACK"
+                    : (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR) ? "DASH_FALLBACK"
+                    : (acceptDashLive(formatInfo) && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR) ? "LIVE_DASH"
+                    : (formatInfo.isLive() && formatInfo.containsHlsUrl()) ? "LIVE_HLS"
+                    : formatInfo.containsUrlFormats() ? "URL_LIST" : "EMPTY";
+            VoxSafeLogger.info(
+                    VoxLogCategory.PLAYER,
+                    VoxLogCode.SABR_ELIGIBLE,
+                    "route=" + diagRoute
+                            + " transportPref=" + transportPref
+                            + " media3OptIn=" + getPlayerTweaksData().isMedia3ExperimentalSelected()
+                            + " sabrEligible=" + sabrEligible
+                            + " containsSabr=" + formatInfo.containsSabrFormats()
+                            + " containsDash=" + formatInfo.containsDashFormats()
+                            + " containsUrl=" + formatInfo.containsUrlFormats()
+                            + " isLiveOrDvr=" + isLiveOrDvr
+                            + " cooldown=" + mSabrCooldownActive
+            );
+
+            if (shouldPlaySabr) {
+                Log.d(TAG, "Loading video in sabr format (" + (autoFallbackToSabr ? "automatic DASH fallback" : "user preference") + ")...");
+                VoxSafeLogger.info(VoxLogCategory.PLAYER, VoxLogCode.SABR_SELECTED,
+                        autoFallbackToSabr ? "Selecting SABR transport (automatic DASH stall fallback)" : "Selecting SABR transport (user preference)");
+                mIsSabrPlaying = true;
+                mIsDashPlaying = false;
+                player.openSabr(formatInfo);
+            } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR && !autoFallbackToSabr) {
+                Log.d(TAG, "Loading regular video in dash format...");
+                mIsSabrPlaying = false;
+
+                if (getPlayerTweaksData().isHighBitrateFormatsEnabled() && formatInfo.hasExtendedHlsFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_DASH) {
+                    mIsDashPlaying = false;
+                    player.openMerged(formatInfo, formatInfo.getHlsManifestUrl());
+                } else {
+                    mIsDashPlaying = true;
+                    player.openDash(formatInfo);
+                }
+            } else if (sabrEligible && !mSabrCooldownActive && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_DASH) {
+                Log.d(TAG, "Loading video in sabr format (fallback from DASH)...");
+                VoxSafeLogger.info(VoxLogCategory.PLAYER, VoxLogCode.SABR_SELECTED, "Selecting SABR transport (DASH unavailable or fallback)");
+                mIsSabrPlaying = true;
+                mIsDashPlaying = false;
+                player.openSabr(formatInfo);
+            } else if (acceptAdaptiveFormats(formatInfo) && formatInfo.containsDashFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR) {
+                Log.d(TAG, "Loading regular video in dash format (fallback from SABR)...");
+                mIsSabrPlaying = false;
+
+                if (getPlayerTweaksData().isHighBitrateFormatsEnabled() && formatInfo.hasExtendedHlsFormats() && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_DASH) {
+                    mIsDashPlaying = false;
+                    player.openMerged(formatInfo, formatInfo.getHlsManifestUrl());
+                } else {
+                    mIsDashPlaying = true;
+                    player.openDash(formatInfo);
+                }
+            } else if (acceptDashLive(formatInfo) && transportPref != PlayerTweaksData.VIDEO_TRANSPORT_SABR) {
+                Log.d(TAG, "Loading live video (current or past live stream) in dash format...");
+                mIsSabrPlaying = false;
+        mIsDashPlaying = false;
+                player.openDashUrl(formatInfo.getDashManifestUrl());
+            } else if (formatInfo.isLive() && formatInfo.containsHlsUrl()) {
+                Log.d(TAG, "Loading live video (current or past live stream) in hls format...");
+                mIsSabrPlaying = false;
+        mIsDashPlaying = false;
+                player.openHlsUrl(formatInfo.getHlsManifestUrl());
+            } else if (formatInfo.containsUrlFormats()) {
+                Log.d(TAG, "Loading url list video. This is always LQ...");
+                mIsSabrPlaying = false;
+        mIsDashPlaying = false;
+                player.openUrlList(formatInfo.createUrlList());
+            } else {
+                mIsSabrPlaying = false;
+        mIsDashPlaying = false;
+                Log.d(TAG, "Empty or unsupported format info received.");
+                if (formatInfo.isLive() || formatInfo.isLiveContent() || (getVideo() != null && getVideo().isLive)) {
+                    Log.d(TAG, "Seems future live translation. Scheduling 30s reload.");
+                    player.setTitle(formatInfo.getPlayabilityReason());
+                    player.showProgressBar(false);
+                    mSuggestionsController.loadSuggestions(getVideo());
+                    bgImageUrl = getVideo().getBackgroundUrl();
+                    player.showOverlay(true);
+                    reloadVideo(30 * 1_000);
+                } else if (mEmptyFormatRetryCount < 2) {
+                    mEmptyFormatRetryCount++;
+                    Log.w(TAG, "No playable formats for VOD. Attempting client switch & reload (attempt " + mEmptyFormatRetryCount + "/2)...");
+                    YouTubeServiceManager.instance().invalidateCache();
+                    YouTubeServiceManager.instance().switchNextClientNow();
+                    reloadVideo(1_000);
+                } else {
+                    Log.e(TAG, "Playable formats exhausted for VOD after retries. Stopping reload loop.");
+                    String reason = formatInfo.getPlayabilityReason();
+                    if (reason == null || reason.isEmpty()) {
+                        reason = getContext() != null ? getContext().getString(R.string.vox_player_recovery_exhausted_message) : "Format unavailable";
+                    }
+                    player.setTitle(reason);
+                    player.showProgressBar(false);
+                    player.setPlayWhenReady(false);
+                    mSuggestionsController.loadSuggestions(getVideo());
+                    bgImageUrl = getVideo().getBackgroundUrl();
+                    player.showOverlay(true);
+                }
+            }
         }
 
         player.showBackground(bgImageUrl); // remove bg (if video playing) or set another bg
@@ -470,6 +661,66 @@ public class VideoLoaderController extends BasePlayerController {
         RxHelper.disposeActions(mFormatInfoAction);
         mFormatInfo = null;
         Utils.removeCallbacks(mReloadVideo, mLoadNext, mRestartEngine, mMetadataSync);
+    }
+
+    public boolean isSabrPlaying() {
+        return mIsSabrPlaying;
+    }
+
+    public void activateSabrCooldown() {
+        mSabrCooldownActive = true;
+    }
+
+    public boolean canFallbackToSabr() {
+        if (mFormatInfo == null || mFormatInfo.isUnplayable()) {
+            return false;
+        }
+
+        if (getContext() == null || getPlayerTweaksData() == null) {
+            return false;
+        }
+        int transportPref = getPlayerTweaksData().getVideoTransportPreference();
+        if (transportPref != PlayerTweaksData.VIDEO_TRANSPORT_AUTO) {
+            return false;
+        }
+
+        if (!mIsDashPlaying || mIsSabrPlaying || mSabrCooldownActive) {
+            return false;
+        }
+
+        boolean isLive = mFormatInfo.isLive()
+                || mFormatInfo.isLiveContent()
+                || (getVideo() != null && getVideo().isLive)
+                || isPlayerLiveOrDynamic();
+        if (isLive) {
+            return false;
+        }
+
+        if (!mFormatInfo.containsDashFormats() || !mFormatInfo.containsSabrFormats()) {
+            return false;
+        }
+
+        return acceptAdaptiveFormats(mFormatInfo);
+    }
+
+    public void activateSabrFallback() {
+        Log.w(TAG, "Activating automatic DASH -> SABR transport fallback for current video");
+        mForceSabrFallback = true;
+    }
+
+    public boolean isSabrFallbackActive() {
+        return mForceSabrFallback;
+    }
+
+    public boolean isDashPlaying() {
+        return mIsDashPlaying;
+    }
+
+    private boolean isPlayerLiveOrDynamic() {
+        if (getPlayer() instanceof com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController) {
+            return ((com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController) getPlayer()).isLiveOrDynamic();
+        }
+        return false;
     }
 
     public MediaItemFormatInfo getFormatInfo() {
@@ -591,11 +842,6 @@ public class VideoLoaderController extends BasePlayerController {
             return false;
         }
 
-        // Not enough info for full length live streams
-        if (formatInfo.isLive() && formatInfo.getStartTimeMs() == 0) {
-            return false;
-        }
-
         // Live dash url doesn't work with None buffer
         //if (formatInfo.isLive() && (getPlayerTweaksData().isDashUrlStreamsForced() || getPlayerData().getVideoBufferType() == PlayerData.BUFFER_NONE)) {
         if (formatInfo.isLive() && getPlayerTweaksData().isDashUrlStreamsForced() && formatInfo.containsDashUrl()) {
@@ -607,6 +853,10 @@ public class VideoLoaderController extends BasePlayerController {
         }
 
         return true;
+    }
+
+    private boolean preferSabrLive(MediaItemFormatInfo formatInfo) {
+        return getMediaServiceData().isSabrLiveEnabled() && formatInfo.isLive() && formatInfo.containsSabrFormats();
     }
 
     private boolean acceptDashLive(MediaItemFormatInfo formatInfo) {

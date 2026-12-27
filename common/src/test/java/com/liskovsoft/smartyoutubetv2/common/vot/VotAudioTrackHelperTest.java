@@ -217,4 +217,71 @@ public class VotAudioTrackHelperTest {
         assertFalse(VotAudioTrackHelper.isSameFormat(null, null));
         assertTrue(VotAudioTrackHelper.isSameFormat(item, item));
     }
+
+    @Test
+    public void testArabicAndUkrainianLanguageDetection() {
+        assertTrue(VotAudioTrackHelper.isArabicLang("ar"));
+        assertTrue(VotAudioTrackHelper.isArabicLang("ar-SA"));
+        assertTrue(VotAudioTrackHelper.isArabicLang("ar-EG"));
+        assertTrue(VotAudioTrackHelper.isArabicLang("ara"));
+        assertTrue(VotAudioTrackHelper.isArabicLang("arabic"));
+        assertFalse(VotAudioTrackHelper.isArabicLang("en"));
+        assertFalse(VotAudioTrackHelper.isArabicLang("ru"));
+        assertFalse(VotAudioTrackHelper.isArabicLang(null));
+
+        assertTrue(VotAudioTrackHelper.isUkrainianLang("uk"));
+        assertTrue(VotAudioTrackHelper.isUkrainianLang("uk-UA"));
+        assertTrue(VotAudioTrackHelper.isUkrainianLang("ukr"));
+        assertTrue(VotAudioTrackHelper.isUkrainianLang("ukrainian"));
+        assertFalse(VotAudioTrackHelper.isUkrainianLang("ru"));
+        assertFalse(VotAudioTrackHelper.isUkrainianLang("be"));
+        assertFalse(VotAudioTrackHelper.isUkrainianLang(null));
+    }
+
+    @Test
+    public void testBcp47RussianOriginalWithEnglishDubNotDubbed() {
+        FormatItem ruOriginal = new TestFormatItem(1, "ru-RU (original)", true, true);
+        FormatItem enDubbed = new TestFormatItem(2, "en-US (dubbed)", false, false);
+        List<FormatItem> formats = Arrays.asList(ruOriginal, enDubbed);
+
+        VotAudioTrackHelper.TrackInfo info = VotAudioTrackHelper.from(ruOriginal);
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(info, formats));
+    }
+
+    @Test
+    public void testMultiRussianTracksOriginalVsDubbed() {
+        FormatItem ruOriginal = new TestFormatItem(1, "ru (original)", true, true);
+        FormatItem ruDubbed = new TestFormatItem(2, "ru (dubbed)", false, false);
+        FormatItem enDubbed = new TestFormatItem(3, "en (dubbed)", false, false);
+        List<FormatItem> formats = Arrays.asList(ruOriginal, ruDubbed, enDubbed);
+
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruOriginal), formats));
+        assertTrue(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruDubbed), formats));
+    }
+
+    @Test
+    public void testSpanishOriginalWithRussianAutoDubIsDetected() {
+        FormatItem esOriginal = new TestFormatItem(1, "es (original)", false, true);
+        FormatItem ruAutoDub = new TestFormatItem(2, "ru (dubbed-auto)", true, false);
+        List<FormatItem> formats = Arrays.asList(esOriginal, ruAutoDub);
+
+        assertTrue(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruAutoDub), formats));
+    }
+
+    @Test
+    public void testIsRussianDubbedTrackNullAndEmptySafety() {
+        FormatItem ruOriginal = new TestFormatItem(1, "ru (original)", true, true);
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(null, Arrays.asList(ruOriginal)));
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruOriginal), null));
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruOriginal), Arrays.<FormatItem>asList()));
+    }
+
+    @Test
+    public void testRussianOriginalWithUntaggedEnglishTrackNotDubbed() {
+        FormatItem ruOriginal = new TestFormatItem(1, "ru (original)", true, true);
+        FormatItem enUntagged = new TestFormatItem(2, "en", false, false);
+        List<FormatItem> formats = Arrays.asList(ruOriginal, enUntagged);
+
+        assertFalse(VotAudioTrackHelper.isRussianDubbedTrack(VotAudioTrackHelper.from(ruOriginal), formats));
+    }
 }

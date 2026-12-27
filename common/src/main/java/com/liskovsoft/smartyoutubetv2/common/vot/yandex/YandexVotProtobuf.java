@@ -62,48 +62,143 @@ public class YandexVotProtobuf {
     private static final int WIRETYPE_64BIT = 1;
     private static final int WIRETYPE_LENGTH_DELIMITED = 2;
 
+    public static class TranslationHelp {
+        public final String target;
+        public final String targetUrl;
+
+        public TranslationHelp(String target, String targetUrl) {
+            this.target = target;
+            this.targetUrl = targetUrl;
+        }
+    }
+
     // ==================== ENCODER ====================
 
     /**
-     * Encode a VideoTranslationRequest.
-     * Field numbers from yandex.proto:
+     * Encode a VideoTranslationRequest matching VOT userscript v1.11.17.
+     * Field numbers from reference protobuf:
      *   url = 3 (string)
+     *   deviceId = 4 (string)
      *   firstRequest = 5 (bool)
      *   duration = 6 (double)
-     *   unknown0 = 7 (int32)
+     *   unknown0 = 7 (bool: true)
      *   language = 8 (string)
-     *   forceSourceLang = 9 (bool)
-     *   unknown1 = 10 (int32)
+     *   forceSourceLang = 9 (bool: false)
+     *   unknown1 = 10 (bool: false)
+     *   translationHelp = 11 (repeated message: 1=target, 2=targetUrl)
+     *   wasStream = 13 (bool: false)
      *   responseLanguage = 14 (string)
-     *   unknown2 = 15 (int32)
-     *   unknown3 = 16 (int32)
-     *   useLivelyVoice = 18 (bool) — live voices from Yandex (more natural TTS)
+     *   unknown2 = 15 (bool: true)
+     *   configVersion = 16 (int32: 2)
+     *   bypassCache = 17 (bool: false)
+     *   useLivelyVoice = 18 (bool)
      *   videoTitle = 19 (string)
      */
     public static byte[] encodeTranslationRequest(
-            String url, boolean firstRequest, double duration,
-            String language, String responseLanguage, String videoTitle,
-            boolean useLiveVoices
+            String url,
+            String deviceId,
+            boolean firstRequest,
+            double duration,
+            String language,
+            boolean forceSourceLang,
+            java.util.List<TranslationHelp> translationHelp,
+            boolean wasStream,
+            String responseLanguage,
+            int configVersion,
+            boolean bypassCache,
+            boolean useLiveVoices,
+            String videoTitle
     ) {
         try {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
-            writeString(out, 3, url);
-            writeBool(out, 5, firstRequest);
-            writeDouble(out, duration);
-            writeInt32(out, 7, 1);          // unknown0
-            writeString(out, 8, language);
-            writeBool(out, 9, false);       // forceSourceLang
-            writeInt32(out, 10, 0);         // unknown1
-            writeString(out, 14, responseLanguage);
-            writeInt32(out, 15, 1);         // unknown2
-            writeInt32(out, 16, 2);         // unknown3
-            writeBool(out, 18, useLiveVoices);  // useLivelyVoice — live voices
+            if (url != null && !url.isEmpty()) {
+                writeString(out, 3, url);
+            }
+            if (deviceId != null && !deviceId.isEmpty()) {
+                writeString(out, 4, deviceId);
+            }
+            if (firstRequest) {
+                writeBool(out, 5, true);
+            }
+            if (duration != 0.0) {
+                writeDouble(out, duration);
+            }
+            writeBool(out, 7, true);          // unknown0 = true
+            if (language != null && !language.isEmpty()) {
+                writeString(out, 8, language);
+            }
+            if (forceSourceLang) {
+                writeBool(out, 9, true);       // forceSourceLang
+            }
+            writeInt32(out, 10, 0);         // unknown1 = false (varint 0)
+
+            if (translationHelp != null && !translationHelp.isEmpty()) {
+                for (TranslationHelp help : translationHelp) {
+                    if (help != null) {
+                        ByteArrayOutputStream helpOut = new ByteArrayOutputStream();
+                        if (help.target != null && !help.target.isEmpty()) {
+                            writeString(helpOut, 1, help.target);
+                        }
+                        if (help.targetUrl != null && !help.targetUrl.isEmpty()) {
+                            writeString(helpOut, 2, help.targetUrl);
+                        }
+                        writeMessage(out, 11, helpOut.toByteArray());
+                    }
+                }
+            }
+
+            if (wasStream) {
+                writeBool(out, 13, true);
+            }
+            if (responseLanguage != null && !responseLanguage.isEmpty()) {
+                writeString(out, 14, responseLanguage);
+            }
+            writeBool(out, 15, true);         // unknown2 = true
+            writeInt32(out, 16, configVersion > 0 ? configVersion : 2); // configVersion = 2
+            if (bypassCache) {
+                writeBool(out, 17, true);
+            }
+            if (useLiveVoices) {
+                writeBool(out, 18, true);
+            }
             if (videoTitle != null && !videoTitle.isEmpty()) {
                 writeString(out, 19, videoTitle);
             }
             return out.toByteArray();
         } catch (IOException e) {
             throw new RuntimeException("Failed to encode translation request", e);
+        }
+    }
+
+    public static byte[] encodeTranslationRequest(
+            String url, boolean firstRequest, double duration,
+            String language, String responseLanguage, String videoTitle,
+            boolean useLiveVoices
+    ) {
+        return encodeTranslationRequest(
+                url, null, firstRequest, duration, language, false,
+                null, false, responseLanguage, 2, false, useLiveVoices, videoTitle
+        );
+    }
+
+    public static byte[] encodeTranslationCacheRequest(String url, double duration, String language, String responseLanguage) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (url != null && !url.isEmpty()) {
+                writeString(out, 1, url);
+            }
+            if (duration > 0) {
+                writeDouble(out, 2, duration);
+            }
+            if (language != null && !language.isEmpty()) {
+                writeString(out, 3, language);
+            }
+            if (responseLanguage != null && !responseLanguage.isEmpty()) {
+                writeString(out, 4, responseLanguage);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to encode translation cache request", e);
         }
     }
 
@@ -165,10 +260,40 @@ public class YandexVotProtobuf {
         }
     }
 
+    public static byte[] encodeVideoLangCacheRequest(String url, String title) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (url != null && !url.isEmpty()) {
+                writeString(out, 1, url);
+            }
+            if (title != null && !title.isEmpty()) {
+                writeString(out, 2, title);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to encode video lang cache request", e);
+        }
+    }
+
+    public static byte[] encodeSubtitlesRequest(String url, String requestLang) {
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (url != null && !url.isEmpty()) {
+                writeString(out, 1, url);
+            }
+            if (requestLang != null && !requestLang.isEmpty()) {
+                writeString(out, 2, requestLang);
+            }
+            return out.toByteArray();
+        } catch (IOException e) {
+            throw new RuntimeException("Failed to encode subtitles request", e);
+        }
+    }
+
     // ==================== DECODER ====================
 
     /**
-     * Decoded translation response fields.
+     * Decoded translation response fields matching VOT userscript v1.11.17.
      */
     public static class TranslationResponse {
         public String url;
@@ -178,13 +303,314 @@ public class YandexVotProtobuf {
         public String translationId;
         public String language;
         public String message;
+        public Boolean isLivelyVoice;
+        public Boolean allowToTranslateVideo;
+        public Integer shouldRetry;
+        public Integer unknown3;
+    }
+
+    public static class TranslationCacheItem {
+        public int status;
+        public int remainingTime = -1;
+        public String message;
+        public Integer unknown0;
+        public java.util.List<Integer> flags = new java.util.ArrayList<>();
+    }
+
+    public static class TranslationCacheResponse {
+        public TranslationCacheItem defaultItem;
+        public TranslationCacheItem cloningItem;
+    }
+
+    public static TranslationCacheResponse decodeTranslationCacheResponse(byte[] data) {
+        TranslationCacheResponse response = new TranslationCacheResponse();
+        if (data == null || data.length == 0) return response;
+        int pos = 0;
+        while (pos < data.length) {
+            int[] tagResult = readVarint(data, pos);
+            int tag = tagResult[0];
+            pos = tagResult[1];
+            int fieldNumber = tag >>> 3;
+            int wireType = tag & 0x7;
+
+            switch (fieldNumber) {
+                case 1: // defaultItem (message)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        response.defaultItem = decodeTranslationCacheItem(data, pos, len);
+                        pos += len;
+                    }
+                    break;
+                case 2: // cloningItem (message)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        response.cloningItem = decodeTranslationCacheItem(data, pos, len);
+                        pos += len;
+                    }
+                    break;
+                default:
+                    pos = skipField(data, pos, wireType);
+                    break;
+            }
+        }
+        return response;
+    }
+
+    private static TranslationCacheItem decodeTranslationCacheItem(byte[] data, int startPos, int length) {
+        TranslationCacheItem item = new TranslationCacheItem();
+        int pos = startPos;
+        int end = startPos + length;
+        while (pos < end && pos < data.length) {
+            int[] tagResult = readVarint(data, pos);
+            int tag = tagResult[0];
+            pos = tagResult[1];
+            int fieldNumber = tag >>> 3;
+            int wireType = tag & 0x7;
+
+            switch (fieldNumber) {
+                case 1: // status (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        item.status = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                case 2: // remainingTime (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        item.remainingTime = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                case 3: // message (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        item.message = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 4: // unknown0 (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        item.unknown0 = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                case 5: // flags (int32 / packed varint)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        item.flags.add(valResult[0]);
+                        pos = valResult[1];
+                    } else if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int packedLen = lenResult[0];
+                        pos = lenResult[1];
+                        int packedEnd = pos + packedLen;
+                        while (pos < packedEnd && pos < data.length) {
+                            int[] flagVal = readVarint(data, pos);
+                            item.flags.add(flagVal[0]);
+                            pos = flagVal[1];
+                        }
+                    }
+                    break;
+                default:
+                    pos = skipField(data, pos, wireType);
+                    break;
+            }
+        }
+        return item;
+    }
+
+    public static class VideoLangCacheResponse {
+        public String url;
+        public int status;
+        public int unknown1;
+    }
+
+    public static VideoLangCacheResponse decodeVideoLangCacheResponse(byte[] data) {
+        VideoLangCacheResponse response = new VideoLangCacheResponse();
+        if (data == null || data.length == 0) return response;
+        int pos = 0;
+        while (pos < data.length) {
+            int[] tagResult = readVarint(data, pos);
+            int tag = tagResult[0];
+            pos = tagResult[1];
+            int fieldNumber = tag >>> 3;
+            int wireType = tag & 0x7;
+
+            switch (fieldNumber) {
+                case 1: // url (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        response.url = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 3: // status (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.status = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                case 5: // unknown1 (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.unknown1 = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                default:
+                    pos = skipField(data, pos, wireType);
+                    break;
+            }
+        }
+        return response;
+    }
+
+    public static class SubtitlesObject {
+        public String language = "";
+        public String url = "";
+        public boolean hasTranslation = false;
+        public String translatedLanguage = "";
+        public String translatedUrl = "";
+        public boolean unknown1 = false;
+        public long subtitleId = 0;
+    }
+
+    public static class SubtitlesResponse {
+        public boolean waiting = false;
+        public java.util.List<SubtitlesObject> subtitles = new java.util.ArrayList<>();
+    }
+
+    public static SubtitlesResponse decodeSubtitlesResponse(byte[] data) {
+        SubtitlesResponse response = new SubtitlesResponse();
+        if (data == null || data.length == 0) return response;
+        int pos = 0;
+        while (pos < data.length) {
+            int[] tagResult = readVarint(data, pos);
+            int tag = tagResult[0];
+            pos = tagResult[1];
+            int fieldNumber = tag >>> 3;
+            int wireType = tag & 0x7;
+
+            switch (fieldNumber) {
+                case 1: // waiting (bool)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.waiting = valResult[0] != 0;
+                        pos = valResult[1];
+                    }
+                    break;
+                case 2: // subtitles (repeated SubtitlesObject)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        response.subtitles.add(decodeSubtitlesObject(data, pos, len));
+                        pos += len;
+                    }
+                    break;
+                default:
+                    pos = skipField(data, pos, wireType);
+                    break;
+            }
+        }
+        return response;
+    }
+
+    private static SubtitlesObject decodeSubtitlesObject(byte[] data, int startPos, int length) {
+        SubtitlesObject obj = new SubtitlesObject();
+        int pos = startPos;
+        int end = startPos + length;
+        while (pos < end && pos < data.length) {
+            int[] tagResult = readVarint(data, pos);
+            int tag = tagResult[0];
+            pos = tagResult[1];
+            int fieldNumber = tag >>> 3;
+            int wireType = tag & 0x7;
+
+            switch (fieldNumber) {
+                case 1: // language (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        obj.language = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 2: // url (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        obj.url = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 3: // hasTranslation (bool)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        obj.hasTranslation = valResult[0] != 0;
+                        pos = valResult[1];
+                    }
+                    break;
+                case 4: // translatedLanguage (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        obj.translatedLanguage = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 5: // translatedUrl (string)
+                    if (wireType == WIRETYPE_LENGTH_DELIMITED) {
+                        int[] lenResult = readVarint(data, pos);
+                        int len = lenResult[0];
+                        pos = lenResult[1];
+                        obj.translatedUrl = new String(data, pos, len, StandardCharsets.UTF_8);
+                        pos += len;
+                    }
+                    break;
+                case 6: // unknown1 (bool)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        obj.unknown1 = valResult[0] != 0;
+                        pos = valResult[1];
+                    }
+                    break;
+                case 7: // subtitleId (uint32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        obj.subtitleId = valResult[0] & 0xFFFFFFFFL;
+                        pos = valResult[1];
+                    }
+                    break;
+                default:
+                    pos = skipField(data, pos, wireType);
+                    break;
+            }
+        }
+        return obj;
     }
 
     /**
      * Decode a VideoTranslationResponse:
      *   url = 1 (string), duration = 2 (double), status = 4 (int32),
      *   remainingTime = 5 (int32), translationId = 7 (string),
-     *   language = 8 (string), message = 9 (string)
+     *   language = 8 (string), message = 9 (string),
+     *   isLivelyVoice = 10 (bool), allowToTranslateVideo = 11 (bool),
+     *   shouldRetry = 12 (int32), unknown3 = 13 (int32)
      */
     public static TranslationResponse decodeTranslationResponse(byte[] data) {
         TranslationResponse response = new TranslationResponse();
@@ -255,6 +681,34 @@ public class YandexVotProtobuf {
                         pos += len;
                     }
                     break;
+                case 10: // isLivelyVoice (bool)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.isLivelyVoice = valResult[0] != 0;
+                        pos = valResult[1];
+                    }
+                    break;
+                case 11: // allowToTranslateVideo (bool)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.allowToTranslateVideo = valResult[0] != 0;
+                        pos = valResult[1];
+                    }
+                    break;
+                case 12: // shouldRetry (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.shouldRetry = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
+                case 13: // unknown3 (int32)
+                    if (wireType == WIRETYPE_VARINT) {
+                        int[] valResult = readVarint(data, pos);
+                        response.unknown3 = valResult[0];
+                        pos = valResult[1];
+                    }
+                    break;
                 default:
                     pos = skipField(data, pos, wireType);
                     break;
@@ -301,11 +755,15 @@ public class YandexVotProtobuf {
         out.write(value ? 1 : 0);
     }
 
-    private static void writeDouble(ByteArrayOutputStream out, double value) throws IOException {
-        writeTag(out, 6, WIRETYPE_64BIT);
+    private static void writeDouble(ByteArrayOutputStream out, int fieldNumber, double value) throws IOException {
+        writeTag(out, fieldNumber, WIRETYPE_64BIT);
         ByteBuffer buf = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN);
         buf.putDouble(value);
         out.write(buf.array());
+    }
+
+    private static void writeDouble(ByteArrayOutputStream out, double value) throws IOException {
+        writeDouble(out, 6, value);
     }
 
     private static void writeRawVarint(ByteArrayOutputStream out, int value) {

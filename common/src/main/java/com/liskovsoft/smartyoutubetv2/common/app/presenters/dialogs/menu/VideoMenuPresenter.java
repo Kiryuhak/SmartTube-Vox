@@ -83,6 +83,16 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
     private VideoMenuCallback mCallback;
     private List<PlaylistInfo> mPlaylistInfos;
     private final Map<Long, MenuAction> mMenuMapping = new HashMap<>();
+    private long mMenuGeneration;
+    private io.reactivex.disposables.Disposable mSubscribeLookupAction;
+    private static volatile VoxSubscriptionStateContract.Source sSubscriptionSourceOverride;
+    private static volatile com.liskovsoft.mediaserviceinterfaces.oauth.Account sSyntheticAccountOverride;
+    private VoxSubscriptionStateContract.State mSubscriptionState = VoxSubscriptionStateContract.State.UNKNOWN_ERROR;
+    private VoxSubscriptionStateContract.State mPendingTargetState;
+    private com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem mSubscribeOptionItem;
+    private String mMenuAccountKey = "SIGNED_OUT";
+    private String mMenuVideoId;
+    private String mMenuChannelId;
 
     public interface VideoMenuCallback {
         int ACTION_UNDEFINED = 0;
@@ -154,10 +164,28 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
             return;
         }
 
+        mMenuGeneration++;
+        RxHelper.disposeActions(mSubscribeLookupAction);
+        mSubscribeOptionItem = null;
+        mPendingTargetState = null;
+        mMenuAccountKey = getEffectiveAccountKey();
+        mMenuVideoId = video.videoId;
+        mMenuChannelId = video.channelId;
         mVideo = video;
         sVideoHolder = new WeakReference<>(video);
 
-        MediaServiceManager.instance().authCheck(this::bootstrapPrepareAndShowDialogSigned, this::prepareAndShowDialogUnsigned);
+        final long gen = mMenuGeneration;
+        MediaServiceManager.instance().authCheck(
+                () -> {
+                    if (gen == mMenuGeneration && mVideo == video && getContext() != null) {
+                        bootstrapPrepareAndShowDialogSigned();
+                    }
+                },
+                () -> {
+                    if (gen == mMenuGeneration && mVideo == video && getContext() != null) {
+                        prepareAndShowDialogUnsigned();
+                    }
+                });
     }
 
     private void bootstrapPrepareAndShowDialogSigned() {
@@ -757,6 +785,44 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
         mDialogPresenter.showDialog(mVideo.getTitle());
     }
 
+    public void setSubscriptionStateSourceForTest(VoxSubscriptionStateContract.Source source) {
+        sSubscriptionSourceOverride = source;
+    }
+
+    public void setSyntheticSignedInAccountForTest(com.liskovsoft.mediaserviceinterfaces.oauth.Account account) {
+        sSyntheticAccountOverride = account;
+    }
+
+    private boolean isEffectiveSignedIn() {
+        return sSyntheticAccountOverride != null || getSignInService().isSigned();
+    }
+
+    private com.liskovsoft.mediaserviceinterfaces.oauth.Account getEffectiveSelectedAccount() {
+        return sSyntheticAccountOverride != null ? sSyntheticAccountOverride : getSignInService().getSelectedAccount();
+    }
+
+    private String getEffectiveAccountKey() {
+        if (sSyntheticAccountOverride != null) {
+            return VoxSubscriptionStateContract.getAccountKey(sSyntheticAccountOverride);
+        }
+        return VoxSubscriptionStateContract.getAccountKey(getSignInService());
+    }
+
+    private VoxSubscriptionStateContract.Source getSubscriptionSource() {
+        if (sSubscriptionSourceOverride != null) {
+            return sSubscriptionSourceOverride;
+        }
+        return VoxSubscriptionStateContract.createDefaultSource(getSignInService(), mMediaItemService);
+    }
+
+    VoxSubscriptionStateContract.State getSubscriptionStateForTest() {
+        return mSubscriptionState;
+    }
+
+    com.liskovsoft.smartyoutubetv2.common.app.models.playback.ui.OptionItem getSubscribeOptionItemForTest() {
+        return mSubscribeOptionItem;
+    }
+
     private void appendSubscribeButton() {
         if (!mIsSubscribeButtonEnabled) {
             return;
@@ -766,13 +832,205 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
             return;
         }
 
-        mVideo.isSubscribed = mVideo.isSubscribed || mVideo.belongsToSubscriptions() || mVideo.belongsToChannelUploads();
+        final long generation = mMenuGeneration;
+        final Video video = mVideo;
+        final String accountKey = getEffectiveAccountKey();
+        mMenuAccountKey = accountKey;
 
-        mDialogPresenter.appendSingleButton(
-                UiOptionItem.from(getContext().getString(
-                        mVideo.isSynced || mVideo.isSubscribed || (!getSignInService().isSigned() && mVideo.channelId != null) ? mVideo.isSubscribed ?
-                                R.string.unsubscribe_from_channel : R.string.subscribe_to_channel : R.string.subscribe_unsubscribe_from_channel),
-                        optionItem -> toggleSubscribe()));
+        mSubscribeOptionItem = UiOptionItem.from(
+                getContext().getString(R.string.subscribe_unsubscribe_from_channel),
+                optionItem -> onSubscribeOptionClicked(generation));
+
+        if (!isEffectiveSignedIn()) {
+            applySubscriptionState(VoxSubscriptionStateContract.State.SIGNED_OUT, null);
+        } else if (VoxSubscriptionStateContract.isMutationPending(accountKey, video)) {
+            mPendingTargetState = VoxSubscriptionStateContract.getPendingMutationTarget(accountKey, video);
+            applySubscriptionState(VoxSubscriptionStateContract.State.MUTATING, mPendingTargetState);
+            VoxSubscriptionStateContract.registerPendingListener(accountKey, video, (success, resultingState) -> {
+                if (!isMenuContextValid(generation, video, accountKey, mMenuVideoId, video.channelId)) {
+                    return;
+                }
+                if (success) {
+                    video.isSubscribed = (resultingState == VoxSubscriptionStateContract.State.SUBSCRIBED);
+                    video.isSynced = true;
+                }
+                applySubscriptionState(resultingState, null);
+            });
+        } else {
+            applySubscriptionState(VoxSubscriptionStateContract.State.LOADING, null);
+            startSubscriptionLookup(generation, video, accountKey);
+        }
+
+        mDialogPresenter.appendSingleButton(mSubscribeOptionItem);
+    }
+
+    private void startSubscriptionLookup(long generation, Video video, String accountKey) {
+        RxHelper.disposeActions(mSubscribeLookupAction);
+        final String expectedVideoId = video.videoId;
+        final String expectedChannelId = video.channelId;
+        com.liskovsoft.mediaserviceinterfaces.oauth.Account account = getEffectiveSelectedAccount();
+        mSubscribeLookupAction = getSubscriptionSource().lookupSubscriptionState(account, video)
+                .observeOn(io.reactivex.android.schedulers.AndroidSchedulers.mainThread())
+                .subscribe(
+                        result -> {
+                            if (!isMenuContextValid(generation, video, accountKey, expectedVideoId, expectedChannelId)) {
+                                return;
+                            }
+                            if (result != null && result.channelId != null && !result.channelId.isEmpty()) {
+                                video.channelId = result.channelId;
+                                mMenuChannelId = result.channelId;
+                            }
+                            if (result != null && result.author != null && !result.author.isEmpty()) {
+                                video.author = result.author;
+                            }
+                            VoxSubscriptionStateContract.State resolved =
+                                    result != null && result.state != null
+                                            ? result.state
+                                            : VoxSubscriptionStateContract.State.UNKNOWN_ERROR;
+                            if (VoxSubscriptionStateContract.isMutationPending(accountKey, video)) {
+                                applySubscriptionState(VoxSubscriptionStateContract.State.MUTATING,
+                                        VoxSubscriptionStateContract.getPendingMutationTarget(accountKey, video));
+                                return;
+                            }
+                            video.isSubscribed = (resolved == VoxSubscriptionStateContract.State.SUBSCRIBED);
+                            video.isSynced = (resolved == VoxSubscriptionStateContract.State.SUBSCRIBED
+                                    || resolved == VoxSubscriptionStateContract.State.NOT_SUBSCRIBED);
+                            applySubscriptionState(resolved, null);
+                        },
+                        error -> {
+                            if (!isMenuContextValid(generation, video, accountKey, expectedVideoId, expectedChannelId)) {
+                                return;
+                            }
+                            applySubscriptionState(VoxSubscriptionStateContract.State.UNKNOWN_ERROR, null);
+                        }
+                );
+    }
+
+    private boolean isMenuContextValid(long generation, Video video, String accountKey, String expectedVideoId, String expectedChannelId) {
+        if (getContext() == null || mVideo != video || generation != mMenuGeneration) {
+            return false;
+        }
+        if (!Helpers.equals(expectedVideoId, video.videoId) || !Helpers.equals(expectedChannelId, video.channelId)) {
+            return false;
+        }
+        String currentAccountKey = getEffectiveAccountKey();
+        return Helpers.equals(accountKey, currentAccountKey);
+    }
+
+    private void applySubscriptionState(
+            VoxSubscriptionStateContract.State state,
+            VoxSubscriptionStateContract.State pendingTarget) {
+        mSubscriptionState = state;
+        mPendingTargetState = pendingTarget;
+        if (mSubscribeOptionItem == null || getContext() == null) {
+            return;
+        }
+
+        boolean isLight = isLightTheme(getContext());
+        int colorSubscribed = isLight ? 0xFF1B7A37 : 0xFF81E69A;
+        int colorNotSubscribed = isLight ? 0xFFB71C1C : 0xFFFF7777;
+        int colorUnknown = isLight ? 0xFF9A5B00 : 0xFFFFD166;
+        int colorNeutral = isLight ? 0xFF5F6368 : 0xFFC2C7D0;
+
+        CharSequence title;
+        CharSequence summary;
+        boolean enabled;
+
+        switch (state) {
+            case SUBSCRIBED:
+                title = getContext().getString(R.string.unsubscribe_from_channel);
+                summary = buildColoredStatus("\u2713 " + getContext().getString(R.string.vox_sub_state_subscribed), colorSubscribed);
+                enabled = true;
+                break;
+            case NOT_SUBSCRIBED:
+                title = getContext().getString(R.string.subscribe_to_channel);
+                summary = buildColoredStatus("+ " + getContext().getString(R.string.vox_sub_state_not_subscribed), colorNotSubscribed);
+                enabled = true;
+                break;
+            case LOADING:
+                title = getContext().getString(R.string.subscribe_unsubscribe_from_channel);
+                summary = buildColoredStatus("\u2026 " + getContext().getString(R.string.vox_sub_state_loading), colorNeutral);
+                enabled = false;
+                break;
+            case MUTATING:
+                title = getContext().getString(R.string.subscribe_unsubscribe_from_channel);
+                int mutRes = (pendingTarget == VoxSubscriptionStateContract.State.NOT_SUBSCRIBED)
+                        ? R.string.vox_sub_state_mutating_unsub
+                        : R.string.vox_sub_state_mutating_sub;
+                summary = buildColoredStatus("\u2026 " + getContext().getString(mutRes), colorNeutral);
+                enabled = false;
+                break;
+            case SIGNED_OUT:
+                title = getContext().getString(R.string.subscribe_to_channel);
+                summary = buildColoredStatus(getContext().getString(R.string.vox_sub_state_signed_out), colorNeutral);
+                enabled = false;
+                break;
+            case UNKNOWN_ERROR:
+            default:
+                title = getContext().getString(R.string.vox_sub_state_unknown);
+                summary = buildColoredStatus("! " + getContext().getString(R.string.vox_sub_state_retry), colorUnknown);
+                enabled = true;
+                break;
+        }
+
+        mSubscribeOptionItem.setTitle(title);
+        mSubscribeOptionItem.setDescription(summary);
+        mSubscribeOptionItem.setEnabled(enabled);
+        mSubscribeOptionItem.notifyUpdated();
+    }
+
+    private boolean isLightTheme(Context context) {
+        if (context == null) {
+            return false;
+        }
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (android.os.Build.VERSION.SDK_INT >= 29
+                && context.getTheme().resolveAttribute(android.R.attr.isLightTheme, tv, true)) {
+            return tv.data != 0;
+        }
+        if (context.getTheme().resolveAttribute(android.R.attr.colorBackground, tv, true)
+                && tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
+            int r = android.graphics.Color.red(tv.data);
+            int g = android.graphics.Color.green(tv.data);
+            int b = android.graphics.Color.blue(tv.data);
+            return (0.299 * r + 0.587 * g + 0.114 * b) > 160;
+        }
+        return false;
+    }
+
+    private CharSequence buildColoredStatus(String text, int color) {
+        android.text.SpannableString span = new android.text.SpannableString(text);
+        span.setSpan(new android.text.style.ForegroundColorSpan(color), 0, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        span.setSpan(new android.text.style.RelativeSizeSpan(1.2f), 0, text.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return span;
+    }
+
+    private void onSubscribeOptionClicked(long generation) {
+        if (mVideo == null || generation != mMenuGeneration) {
+            return;
+        }
+        String accountKey = getEffectiveAccountKey();
+        if (!Helpers.equals(accountKey, mMenuAccountKey)) {
+            applySubscriptionState(isEffectiveSignedIn()
+                    ? VoxSubscriptionStateContract.State.UNKNOWN_ERROR
+                    : VoxSubscriptionStateContract.State.SIGNED_OUT, null);
+            return;
+        }
+        if (mSubscriptionState == VoxSubscriptionStateContract.State.SIGNED_OUT
+                || mSubscriptionState == VoxSubscriptionStateContract.State.LOADING
+                || mSubscriptionState == VoxSubscriptionStateContract.State.MUTATING
+                || VoxSubscriptionStateContract.isMutationPending(accountKey, mVideo)) {
+            return;
+        }
+        if (mSubscriptionState == VoxSubscriptionStateContract.State.UNKNOWN_ERROR) {
+            applySubscriptionState(VoxSubscriptionStateContract.State.LOADING, null);
+            startSubscriptionLookup(generation, mVideo, accountKey);
+            return;
+        }
+
+        toggleSubscribe(generation, mVideo, accountKey,
+                mSubscriptionState == VoxSubscriptionStateContract.State.SUBSCRIBED);
     }
 
     private void appendReturnToBackgroundVideoButton() {
@@ -991,47 +1249,53 @@ public class VideoMenuPresenter extends BaseMenuPresenter {
     //    }
     //}
 
-    private void toggleSubscribe() {
-        if (mVideo == null) {
-            return;
-        }
-
-        //mVideo.isSynced = true; // default to subscribe
-
-        // Until synced we won't really know weather we subscribed to a channel.
-        // Exclusion: channel item (can't be synced)
-        // Note, regular items (from subscribed section etc) aren't contain channel id
-        if (mVideo.isSynced || mVideo.isSubscribed || mVideo.isChannel() || (!getSignInService().isSigned() && mVideo.channelId != null)) {
-            toggleSubscribe(mVideo);
-        } else {
-            MessageHelpers.showMessage(getContext(), R.string.wait_data_loading);
-
-            mServiceManager.loadMetadata(mVideo, metadata -> {
-                mVideo.sync(metadata);
-                toggleSubscribe(mVideo);
-            });
-        }
-    }
-
-    private void toggleSubscribe(Video video) {
+    private void toggleSubscribe(long generation, Video video, String accountKey, boolean currentlySubscribed) {
         if (video == null) {
             return;
         }
 
         RxHelper.disposeActions(mSubscribeAction);
 
-        Observable<Void> observable = video.isSubscribed ?
-                mMediaItemService.unsubscribeObserve(video.channelId) : mMediaItemService.subscribeObserve(video.channelId);
+        final String expectedVideoId = video.videoId;
+        final String expectedChannelId = video.channelId;
+        final String mutationKey = VoxSubscriptionStateContract.getMutationKey(accountKey, video);
+        final VoxSubscriptionStateContract.State targetState = currentlySubscribed
+                ? VoxSubscriptionStateContract.State.NOT_SUBSCRIBED
+                : VoxSubscriptionStateContract.State.SUBSCRIBED;
 
-        mSubscribeAction = RxHelper.execute(observable);
+        VoxSubscriptionStateContract.markMutationPendingByKey(mutationKey, targetState);
+        applySubscriptionState(VoxSubscriptionStateContract.State.MUTATING, targetState);
 
-        video.isSubscribed = !video.isSubscribed;
+        com.liskovsoft.mediaserviceinterfaces.oauth.Account account = getEffectiveSelectedAccount();
+        io.reactivex.Completable op = currentlySubscribed
+                ? getSubscriptionSource().unsubscribe(account, video)
+                : getSubscriptionSource().subscribe(account, video);
 
-        if (!video.isSubscribed && mCallback != null) {
-            mCallback.onItemAction(video, VideoMenuCallback.ACTION_UNSUBSCRIBE);
-        }
-
-        MessageHelpers.showMessage(getContext(), getContext().getString(!video.isSubscribed ? R.string.unsubscribed_from_channel : R.string.subscribed_to_channel));
+        mSubscribeAction = op
+                .observeOn(io.reactivex.android.schedulers.AndroidSchedulers.mainThread())
+                .subscribe(
+                        () -> {
+                            VoxSubscriptionStateContract.clearMutationPendingByKey(mutationKey, true, targetState);
+                            if (!isMenuContextValid(generation, video, accountKey, expectedVideoId, expectedChannelId)) {
+                                return;
+                            }
+                            video.isSubscribed = (targetState == VoxSubscriptionStateContract.State.SUBSCRIBED);
+                            video.isSynced = true;
+                            applySubscriptionState(targetState, null);
+                            if (!video.isSubscribed && mCallback != null) {
+                                mCallback.onItemAction(video, VideoMenuCallback.ACTION_UNSUBSCRIBE);
+                            }
+                            MessageHelpers.showMessage(getContext(), getContext().getString(
+                                    !video.isSubscribed ? R.string.unsubscribed_from_channel : R.string.subscribed_to_channel));
+                        },
+                        error -> {
+                            VoxSubscriptionStateContract.clearMutationPendingByKey(mutationKey, false, VoxSubscriptionStateContract.State.UNKNOWN_ERROR);
+                            if (!isMenuContextValid(generation, video, accountKey, expectedVideoId, expectedChannelId)) {
+                                return;
+                            }
+                            applySubscriptionState(VoxSubscriptionStateContract.State.UNKNOWN_ERROR, null);
+                        }
+                );
     }
 
     @Override

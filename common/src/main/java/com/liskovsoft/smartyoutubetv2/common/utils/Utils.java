@@ -13,6 +13,8 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -57,7 +59,7 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.ColorUtils;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.PeriodicWorkRequest;
-import androidx.work.WorkManager;
+import com.liskovsoft.leanbackassistant.utils.SafeWorkManager;
 
 import com.jakewharton.processphoenix.ProcessPhoenix;
 import com.liskovsoft.sharedutils.helpers.AppInfoHelpers;
@@ -198,18 +200,69 @@ public class Utils {
     }
 
     public static void showMultiChooser(Context context, Uri url) {
-        Intent primaryIntent = new Intent(Intent.ACTION_VIEW);
+        if (context == null || url == null) {
+            return;
+        }
+
+        // Validate scheme to ensure only web URLs are shared (no internal file/content leaks)
+        String scheme = url.getScheme();
+        if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+            Log.e(TAG, "Cannot share non-web URI: " + url);
+            return;
+        }
+
+        Intent primaryIntent = new Intent(Intent.ACTION_VIEW, url);
         Intent secondaryIntent = new Intent(Intent.ACTION_SEND);
-        primaryIntent.setData(url);
         secondaryIntent.putExtra(Intent.EXTRA_TEXT, url.toString());
         secondaryIntent.setType("text/plain");
-        Intent chooserIntent = Intent.createChooser(primaryIntent, context.getResources().getText(R.string.share_link));
+
+        CharSequence title;
+        try {
+            title = context.getResources().getText(R.string.share_link);
+        } catch (Resources.NotFoundException | NullPointerException e) {
+            title = "Share link";
+        }
+
+        Intent chooserIntent = Intent.createChooser(primaryIntent, title);
         chooserIntent.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { secondaryIntent });
         chooserIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+
+        if (!(context instanceof Activity)) {
+            chooserIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            primaryIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+
+        boolean launched = false;
         try {
             context.startActivity(chooserIntent);
+            launched = true;
         } catch (ActivityNotFoundException e) {
-            Log.e(TAG, "Chooser intent not found", e);
+            Log.e(TAG, "Chooser intent not found on this device: " + e.getMessage(), e);
+        } catch (RuntimeException e) {
+            // Catches AndroidRuntimeException (e.g. non-activity context issues) and framework runtime errors
+            Log.e(TAG, "Chooser runtime failure (" + e.getClass().getSimpleName() + "): " + e.getMessage(), e);
+        }
+
+        if (!launched) {
+            // Resilient fallback for Android TV: copy link to clipboard on failure and notify the user explicitly
+            copyToClipboard(context, url.toString());
+            MessageHelpers.showMessage(context, url.toString());
+        }
+    }
+
+    public static void copyToClipboard(Context context, String text) {
+        if (context == null || text == null) {
+            return;
+        }
+
+        try {
+            ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (clipboard != null) {
+                ClipData clip = ClipData.newPlainText("SmartTube", text);
+                clipboard.setPrimaryClip(clip);
+            }
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to copy to clipboard: " + e.getMessage(), e);
         }
     }
 
@@ -265,7 +318,7 @@ public class Utils {
             com.liskovsoft.smartyoutubetv2.common.vox.external.VoxExternalLaunchManager.instance(context).syncWithSettings();
         }
 
-        if (RemoteControlData.instance(context).isDeviceLinkEnabled()) {
+        if (RemoteControlData.instance(context).isRemoteListeningEnabled()) {
             // Service that prevents the app from destroying
             startService(context, RemoteControlService.class);
         } else {
@@ -295,7 +348,7 @@ public class Utils {
                         RemoteControlWorker.class, 30, TimeUnit.MINUTES
                 ).build();
 
-        WorkManager
+        SafeWorkManager
                 .getInstance(context)
                 .enqueueUniquePeriodicWork(
                         TASK_ID,
@@ -1406,10 +1459,16 @@ public class Utils {
     }
 
     public static boolean fixRetrofitErrors(@NonNull Context context, Throwable error) {
-        if (error != null && Helpers.contains(error.getMessage(), "No address associated with hostname")) {
+        if (error != null && (Helpers.contains(error.getMessage(), "No address associated with hostname")
+                || Helpers.contains(error.getMessage(), "Unable to resolve host")
+                || error instanceof java.net.UnknownHostException
+                || (error.getCause() instanceof java.net.UnknownHostException))) {
             // java.net.UnknownHostException: Unable to resolve host "www.youtube.com": No address associated with hostname
             PlayerTweaksData playerTweaksData = PlayerTweaksData.instance(context);
-            if (playerTweaksData.getPreferredDnsType() != PlayerTweaksData.DNS_TYPE_IPV4) {
+            int currentDns = playerTweaksData.getPreferredDnsType();
+            // Fallback strictly within system resolver (prefer IPv4) on broken IPv6 stacks.
+            // Do NOT silently force third-party Google DNS (8.8.8.8) to protect user's Private DNS, VPN, and local resolver.
+            if (currentDns == PlayerTweaksData.DNS_TYPE_SYSTEM) {
                 playerTweaksData.setPreferredDnsType(PlayerTweaksData.DNS_TYPE_IPV4);
                 // Restart app to reinit OkHttp internal objects
                 Utils.restartTheApp(context);

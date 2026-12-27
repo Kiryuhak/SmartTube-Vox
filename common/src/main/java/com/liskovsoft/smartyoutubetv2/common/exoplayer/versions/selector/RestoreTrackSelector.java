@@ -131,14 +131,12 @@ public class RestoreTrackSelector extends DefaultTrackSelector {
             if (resultPair != null) {
                 Log.d(TAG, "selectVideoTrack: choose custom video processing");
                 return resultPair.first;
-            } else {
-                return null; // video disabled
             }
         }
 
         Log.d(TAG, "selectVideoTrack: choose default video processing");
 
-        Definition definition = super.selectVideoTrack(groups, formatSupports, mixedMimeTypeAdaptationSupports, params, false);
+        Definition definition = super.selectVideoTrack(groups, formatSupports, mixedMimeTypeAdaptationSupports, params, enableAdaptiveTrackSelection);
 
         // Don't invoke if track already has been selected by the app
         if (mCallback != null && definition != null) {

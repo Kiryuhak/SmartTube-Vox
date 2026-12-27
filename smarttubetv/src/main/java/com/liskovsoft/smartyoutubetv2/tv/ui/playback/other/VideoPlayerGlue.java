@@ -197,11 +197,6 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         }
         boolean isDownloadedTranslated = getVideo() != null && getVideo().isDownloadedTranslated();
         boolean isLocal = getVideo() != null && getVideo().isLocal;
-        if (!isDownloadedTranslated) {
-            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)) {
-                adapter.add(mActions.get(R.id.action_voice_translate));
-            }
-        }
         if (!isDownloadedTranslated && !isLocal) {
             if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD)) {
                 adapter.add(mActions.get(R.id.action_download));
@@ -253,6 +248,12 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         }
         if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VIDEO_STATS)) {
             adapter.add(mActions.get(R.id.action_video_stats));
+        }
+        boolean isDownloadedTranslated = getVideo() != null && getVideo().isDownloadedTranslated();
+        if (!isDownloadedTranslated) {
+            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)) {
+                adapter.add(mActions.get(R.id.action_voice_translate));
+            }
         }
     }
 
@@ -308,6 +309,10 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
 
     /** Skips backwards 10 seconds. */
     public void rewind() {
+        if (isSeekBlocked()) {
+            return;
+        }
+
         long newPosition = getCurrentPosition() - TEN_SECONDS;
         newPosition = (newPosition < 0) ? 0 : newPosition;
         getPlayerAdapter().seekTo(newPosition);
@@ -315,7 +320,7 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
 
     /** Skips forward 10 seconds. */
     public void fastForward() {
-        if (getDuration() > -1) {
+        if (!isSeekBlocked() && getDuration() > -1) {
             long newPosition = getCurrentPosition() + TEN_SECONDS;
             newPosition = Math.min(newPosition, getDuration());
             getPlayerAdapter().seekTo(newPosition);
@@ -327,7 +332,11 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
     }
 
     public void setButtonState(int buttonId, int buttonState) {
-        setActionIndex(mActions.get(buttonId), buttonState);
+        Action action = mActions.get(buttonId);
+        if (action instanceof VoiceTranslateAction && buttonState != VoiceTranslateAction.INDEX_PENDING) {
+            ((VoiceTranslateAction) action).resetLabels();
+        }
+        setActionIndex(action, buttonState);
     }
 
     public void updateVoiceTranslatePendingEta(int remainingTimeSec) {
@@ -336,8 +345,29 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
             return;
         }
         VoiceTranslateAction votAction = (VoiceTranslateAction) action;
+        String prevLabel = votAction.getLabel1() != null ? votAction.getLabel1().toString() : "";
         votAction.updatePendingLabel(remainingTimeSec);
-        invalidateUi(votAction);
+        String nextLabel = votAction.getLabel1() != null ? votAction.getLabel1().toString() : "";
+        if (!prevLabel.equals(nextLabel)) {
+            invalidateUi(votAction);
+        }
+    }
+
+    public void updateVoiceTranslateProgress(int progressPercent, int stage) {
+        Action action = mActions.get(R.id.action_voice_translate);
+        if (!(action instanceof VoiceTranslateAction)) {
+            return;
+        }
+        VoiceTranslateAction votAction = (VoiceTranslateAction) action;
+        boolean labelChanged = votAction.updateProgressState(progressPercent, stage);
+        if (votAction.getIndex() != VoiceTranslateAction.INDEX_PENDING &&
+                (stage == VoiceTranslateAction.STAGE_PREPARING ||
+                 stage == VoiceTranslateAction.STAGE_REAL_PROGRESS ||
+                 stage == VoiceTranslateAction.STAGE_ATTACHING)) {
+            setActionIndex(votAction, VoiceTranslateAction.INDEX_PENDING);
+        } else if (labelChanged) {
+            invalidateUi(votAction);
+        }
     }
 
     public void updateDownloadProgress(int buttonState, String progressText) {
@@ -622,6 +652,7 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
     private void updateActionVisibilityForVideo(Video video) {
         if (getControlsRow() == null) return;
         ArrayObjectAdapter primary = (ArrayObjectAdapter) getControlsRow().getPrimaryActionsAdapter();
+        ArrayObjectAdapter secondary = (ArrayObjectAdapter) getControlsRow().getSecondaryActionsAdapter();
         if (primary == null) return;
 
         boolean isDownloadedTranslated = video != null && video.isDownloadedTranslated();
@@ -629,20 +660,41 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         Action translateAction = mActions.get(R.id.action_voice_translate);
         Action downloadAction = mActions.get(R.id.action_download);
 
+        if (translateAction != null) {
+            primary.remove(translateAction);
+        }
+
         if (isDownloadedTranslated) {
-            if (translateAction != null) primary.remove(translateAction);
+            if (translateAction != null && secondary != null) secondary.remove(translateAction);
             if (downloadAction != null) primary.remove(downloadAction);
         } else if (isLocal) {
             if (downloadAction != null) primary.remove(downloadAction);
-            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE) && translateAction != null && primary.indexOf(translateAction) == -1) {
-                primary.add(translateAction);
+            if (secondary != null) {
+                if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)) {
+                    if (translateAction != null && secondary.indexOf(translateAction) == -1) {
+                        secondary.add(translateAction);
+                    }
+                } else if (translateAction != null) {
+                    secondary.remove(translateAction);
+                }
             }
         } else {
-            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE) && translateAction != null && primary.indexOf(translateAction) == -1) {
-                primary.add(translateAction);
+            if (secondary != null) {
+                if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_VOICE_TRANSLATE)) {
+                    if (translateAction != null && secondary.indexOf(translateAction) == -1) {
+                        secondary.add(translateAction);
+                    }
+                } else if (translateAction != null) {
+                    secondary.remove(translateAction);
+                }
             }
-            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD) && downloadAction != null && primary.indexOf(downloadAction) == -1) {
-                primary.add(downloadAction);
+
+            if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_DOWNLOAD)) {
+                if (downloadAction != null && primary.indexOf(downloadAction) == -1) {
+                    primary.add(downloadAction);
+                }
+            } else if (downloadAction != null) {
+                primary.remove(downloadAction);
             }
         }
     }

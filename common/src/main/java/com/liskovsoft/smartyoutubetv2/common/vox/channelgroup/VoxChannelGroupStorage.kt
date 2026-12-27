@@ -20,19 +20,51 @@ class VoxChannelGroupStorage(private val context: Context) {
 
     @Synchronized
     fun load(): Pair<List<VoxChannelGroup>, List<VoxChannelGroupMembership>> {
-        val raw = try {
+        var raw = try {
             prefs.getProfileData(PREF_KEY)
         } catch (e: Exception) {
             Log.e(TAG, "Error getting profile data: %s", e.message)
             null
         }
 
-        if (raw.isNullOrBlank()) {
+        var root: JSONObject? = null
+        if (!raw.isNullOrBlank()) {
+            try {
+                root = JSONObject(raw)
+            } catch (e: Exception) {
+                Log.w(TAG, "Corrupted profile data for channel groups, attempting fallback to SharedPreferences: %s", e.message)
+                root = null
+            }
+        }
+
+        // Резервный источник: если файл профиля пуст, отсутствует или повреждён (Dune HD / Haier TV), читаем из SharedPreferences
+        if (root == null) {
+            val backup = try {
+                prefs.getString(PREF_KEY, null)
+            } catch (e: Exception) {
+                null
+            }
+            if (!backup.isNullOrBlank()) {
+                try {
+                    root = JSONObject(backup)
+                    Log.i(TAG, "Successfully restored channel groups from SharedPreferences backup")
+                    // Восстанавливаем профильный файл
+                    try {
+                        prefs.setProfileData(PREF_KEY, backup)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to restore repaired profile data: %s", e.message)
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to parse backup SharedPreferences JSON: %s", e.message)
+                }
+            }
+        }
+
+        if (root == null) {
             return Pair(emptyList(), emptyList())
         }
 
         return try {
-            val root = JSONObject(raw)
             val groupsList = mutableListOf<VoxChannelGroup>()
             val groupsArray = root.optJSONArray("groups")
             if (groupsArray != null) {
@@ -59,7 +91,7 @@ class VoxChannelGroupStorage(private val context: Context) {
 
             Pair(groupsList, membershipsList)
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse channel groups JSON: %s", e.message)
+            Log.e(TAG, "Failed to parse channel groups objects: %s", e.message)
             VoxSafeLogger.e(
                 VoxLogCategory.CHANNEL_GROUP,
                 VoxLogCode.CHANNEL_GROUP_STORAGE_ERROR,
@@ -87,7 +119,14 @@ class VoxChannelGroupStorage(private val context: Context) {
             }
             root.put("memberships", membersArray)
 
-            prefs.setProfileData(PREF_KEY, root.toString())
+            val jsonStr = root.toString()
+            prefs.setProfileData(PREF_KEY, jsonStr)
+            try {
+                // Двойное сохранение в SharedPreferences для исключения потери на Dune HD / Haier TV
+                prefs.putString(PREF_KEY, jsonStr)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not mirror channel groups to SharedPreferences: %s", e.message)
+            }
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to serialize channel groups: %s", e.message)

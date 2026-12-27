@@ -2,7 +2,9 @@ package com.liskovsoft.smartyoutubetv2.tv.ui.main;
 
 import android.os.Build.VERSION;
 
+import androidx.annotation.NonNull;
 import androidx.multidex.MultiDexApplication;
+import androidx.work.Configuration;
 
 import com.liskovsoft.sharedutils.helpers.Helpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
@@ -40,7 +42,7 @@ import java.lang.Thread.UncaughtExceptionHandler;
 import java.security.Provider;
 import java.security.Security;
 
-public class MainApplication extends MultiDexApplication { // fix: Didn't find class "com.google.firebase.provider.FirebaseInitProvider"
+public class MainApplication extends MultiDexApplication implements Configuration.Provider { // fix: Didn't find class "com.google.firebase.provider.FirebaseInitProvider"
     static {
         // fix YouTube bandwidth throttling (best - false)???
         // false is better for streams (less buffering)
@@ -85,7 +87,23 @@ public class MainApplication extends MultiDexApplication { // fix: Didn't find c
         setupGlobalExceptionHandler();
         setupViewManager();
         com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.init(this);
+        String appVersion = com.liskovsoft.sharedutils.helpers.AppInfoHelpers.getAppVersionName(this);
+        if (appVersion != null) {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxDiagnosticsLifecycleManager.instance(this).onAppStartup(appVersion);
+        }
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxDiagnosticsScheduler.instance(this).schedulePeriodicCheck();
         YouTubePlayerCacheManager.onAppUpgradeIfNeeded(this);
+    }
+
+    /**
+     * Lazy WorkManager init (auto-init is removed in the manifest).<br/>
+     * Fix: 'IllegalStateException: Cannot initialize WorkManager in direct boot mode' thrown at process start on some Android 9 devices.
+     * With the lazy init the exception is thrown from WorkManager.getInstance() where it's caught by SafeWorkManager.
+     */
+    @NonNull
+    @Override
+    public Configuration getWorkManagerConfiguration() {
+        return new Configuration.Builder().build();
     }
 
     private void setupViewManager() {
@@ -118,7 +136,8 @@ public class MainApplication extends MultiDexApplication { // fix: Didn't find c
                 "5S72Z_G20S (Panasonic)",
                 "9S60Z_ZQ21S (Panasonic)",
                 "Android Smart TV (MStar)",
-                "Xgimi TV (Xgimi Technology Co.,Ltd)"
+                "Xgimi TV (Xgimi Technology Co.,Ltd)",
+                "XGIMI TV (Xgimi Technology Co.,Ltd)"
         )) {
             // The fix: Only fullscreen opaque activities can request orientation
             dialogClass = AppDialogActivityOpaque.class;
@@ -136,6 +155,12 @@ public class MainApplication extends MultiDexApplication { // fix: Didn't find c
         }
 
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            try {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxUserJourneyRecorder.Companion.instance(this)
+                        .saveCrashSnapshot(e);
+            } catch (Throwable ignored) {
+            }
+
             if (shouldIgnore(e)) {
                 MessageHelpers.showLongMessage(this, e.getMessage());
                 return;
@@ -186,6 +211,42 @@ public class MainApplication extends MultiDexApplication { // fix: Didn't find c
             e = new RuntimeException("A crash in the view " + view.getSimpleName() + ", section id " + (section != null ? section.getId() : "-1"), e);
         }
         return e;
+    }
+
+    private long mLastGlideTrimTimeMs = 0L;
+    private static final long GLIDE_TRIM_COOLDOWN_MS = 5_000L;
+
+    private void safeTrimGlideMemory() {
+        long now = System.currentTimeMillis();
+        if (now - mLastGlideTrimTimeMs < GLIDE_TRIM_COOLDOWN_MS) {
+            return;
+        }
+        mLastGlideTrimTimeMs = now;
+        Runnable trimAction = () -> {
+            try {
+                com.bumptech.glide.Glide.get(MainApplication.this).clearMemory();
+            } catch (Throwable ignored) {
+            }
+        };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            trimAction.run();
+        } else {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(trimAction);
+        }
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            safeTrimGlideMemory();
+        }
+    }
+
+    @Override
+    public void onLowMemory() {
+        super.onLowMemory();
+        safeTrimGlideMemory();
     }
 
     private void applyCrashFixes(Throwable e) {

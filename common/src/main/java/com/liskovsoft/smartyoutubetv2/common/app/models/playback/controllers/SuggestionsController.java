@@ -80,6 +80,9 @@ public class SuggestionsController extends BasePlayerController {
      */
     @Override
     public void onVideoLoaded(Video item) {
+        if (item != null && item.getGroup() != null && com.liskovsoft.smartyoutubetv2.common.vox.shorts.VoxShortsAutoNextController.getINSTANCE().isShort(item)) {
+            findNextSectionVideoIfNeeded(item);
+        }
         loadSuggestions(item);
     }
 
@@ -142,6 +145,18 @@ public class SuggestionsController extends BasePlayerController {
     public void onSeekPositionChanged(long positionMs) {
         if (getPlayer() != null && getPlayer().isControlsShown()) {
             updateSeekPreviewTitle(positionMs);
+        }
+    }
+
+    public void onNextChapter() {
+        if (getPlayer() == null) {
+            return;
+        }
+
+        ChapterItem nextChapter = getNextChapter();
+        getPlayer().setPositionMs(nextChapter != null ? nextChapter.getStartTimeMs() : getPlayer().getDurationMs());
+        if (nextChapter != null) {
+            MessageHelpers.showMessage(getContext(), nextChapter.getTitle());
         }
     }
 
@@ -283,10 +298,19 @@ public class SuggestionsController extends BasePlayerController {
         if (next != null) {
             next.fromQueue = true;
             result = next;
+        } else if (!getVideo().isShuffled &&
+                Helpers.startsWith(getVideo().getPlaylistId(), "RD") &&
+                getVideo().hasNextPlaylist()) {
+            result = Video.from(getVideo().nextMediaItem);
         } else if (mNextSectionVideo != null && !getVideo().isShuffled) {
             result = mNextSectionVideo;
         } else if (getVideo().nextMediaItem != null) {
             result = Video.from(getVideo().nextMediaItem);
+        } else if (getVideo().getGroup() != null) {
+            findNextSectionVideoIfNeeded(getVideo());
+            if (mNextSectionVideo != null) {
+                result = mNextSectionVideo;
+            }
         }
 
         return result;
@@ -528,6 +552,10 @@ public class SuggestionsController extends BasePlayerController {
     }
 
     private void startChapterNotificationServiceIfNeededInt() {
+        if (getPlayer() == null) {
+            return;
+        }
+
         Utils.removeCallbacks(mChapterHandler);
 
         Pair<ChapterItem, Integer> currentChapter = getCurrentChapter();
@@ -781,8 +809,7 @@ public class SuggestionsController extends BasePlayerController {
                 option -> {
                     // return to previous dialog or close if no other dialogs in stack
                     dialogPresenter.closeDialog();
-                    ChapterItem nextChapter = getNextChapter();
-                    getPlayer().setPositionMs(nextChapter != null ? nextChapter.getStartTimeMs() : getPlayer().getDurationMs());
+                    onNextChapter();
                 }
         );
 

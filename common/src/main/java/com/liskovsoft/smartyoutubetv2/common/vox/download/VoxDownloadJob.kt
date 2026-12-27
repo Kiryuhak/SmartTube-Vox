@@ -20,7 +20,7 @@ class VoxDownloadJob(
     val requestedQuality: String? = request.qualityPreference.label,
     var actualQuality: String? = if (initialActualVideoHeight > 0) "${initialActualVideoHeight}p" else null,
     var fallbackReason: String? = null,
-    val translationState: VoxDownloadTranslationState = if (request.translationMode == VoxTranslationMode.NONE)
+    var translationState: VoxDownloadTranslationState = if (request.translationMode == VoxTranslationMode.NONE)
         VoxDownloadTranslationState.NONE else VoxDownloadTranslationState.DOWNLOADED_TRANSLATED
 ) {
     val downloadId: String get() = request.downloadId
@@ -54,6 +54,16 @@ class VoxDownloadJob(
     var finalizeElapsedMs: Long = 0L
     var averageSpeedMbps: Double = 0.0
     var peakSpeedMbps: Double = 0.0
+
+    // Download Speed Forensics & Host Discovery (Patch #34)
+    var videoHost: String? = null
+    var audioHost: String? = null
+    var translationHost: String? = null
+    var hostFamily: String? = null
+    var videoForensics: VoxDownloadNetworkForensics? = null
+    var audioForensics: VoxDownloadNetworkForensics? = null
+    var translationForensics: VoxDownloadNetworkForensics? = null
+    var bottleneckAnalysis: VoxBottleneckAnalysis? = null
 
     val generation = AtomicLong(1L)
     val isCancelledFlag = AtomicBoolean(false)

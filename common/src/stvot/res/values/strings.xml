@@ -16,6 +16,10 @@
     <string name="vot_player_button_switch">\"Translation\" button on player bar</string>
     <string name="vot_player_button_switch_desc">Display translation button in primary player controls</string>
     <string name="vot_player_hud_hint">Press OK on remote during video to open controls and translation</string>
+    <string name="settings_download_button">Download video button</string>
+    <string name="settings_download_button_desc">Show download button in player panel</string>
+    <string name="vot_target_language">Target translation language</string>
+    <string name="vot_error_unsupported_language">Translation from this language is not yet available</string>
 
     <!-- Pulse: Yandex ID UX -->
     <string name="vot_yandex_status_authorized">Yandex ID: Authorized</string>
@@ -63,14 +67,20 @@
     <string name="vot_lively_fallback_standard">Lively voice unavailable, using standard voice</string>
 
     <!-- VOT Progress Indicator -->
-    <string name="vot_progress_preparing">Preparing translation…</string>
+    <string name="vot_progress_looking_up">Looking for ready translation…</string>
+    <string name="vot_progress_lookup_ready">Ready translation found</string>
+    <string name="vot_progress_preparing">Preparing translation</string>
     <string name="vot_progress_starting">Starting translation…</string>
     <string name="vot_progress_waiting_title">Preparing translation</string>
     <string name="vot_progress_waiting_eta">~ %s</string>
-    <string name="vot_progress_still_waiting">+%s</string>
+    <string name="vot_progress_waiting_eta_format">Translation ready in ~%s</string>
+    <string name="vot_progress_delayed">Translation delayed…</string>
+    <string name="vot_progress_attaching">Connecting translation…</string>
+    <string name="vot_progress_still_waiting">Translation delayed…</string>
     <string name="vot_progress_ready">Translation ready</string>
-    <string name="vot_progress_error">Failed to prepare translation</string>
-    <string name="vot_progress_timeout">Translation was not prepared</string>
+    <string name="vot_progress_switching">Switching to Russian</string>
+    <string name="vot_progress_error">Failed to translate</string>
+    <string name="vot_progress_timeout">Failed to translate</string>
     <string name="vot_auto_activate_ready">Auto-activate ready translation</string>
     <string name="vot_auto_activate_ready_desc">Automatically start translation audio once preparation is complete</string>
     <string name="vot_translation_activated">Translation activated</string>
@@ -100,7 +110,7 @@
     <string name="action_download_with_translation">Download with translation</string>
     <string name="vox_download_action">Download with translation</string>
     <string name="vox_download_retry">Retry</string>
-    <string name="vox_download_title">Download with translation</string>
+    <string name="vox_download_title">Download video</string>
     <string name="vox_download_quality_category">Video quality</string>
     <string name="vox_download_translation_category">Translation mode</string>
     <string name="vox_download_translation_standard">Standard translation</string>

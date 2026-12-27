@@ -5,8 +5,7 @@ import android.os.Bundle;
 import com.liskovsoft.smartyoutubetv2.common.app.presenters.SplashPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.SplashView;
 import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
-
-import com.liskovsoft.smartyoutubetv2.tv.vot.YandexVotTestReceiver;
+import com.liskovsoft.smartyoutubetv2.tv.vot.VoxTestIntentHooks;
 
 public class SplashActivity extends MotherActivity implements SplashView {
     private static final String TAG = SplashActivity.class.getSimpleName();
@@ -38,11 +37,7 @@ public class SplashActivity extends MotherActivity implements SplashView {
     }
 
     private void forwardTestIntentIfNeeded(Intent intent) {
-        if (com.liskovsoft.smartyoutubetv2.tv.BuildConfig.DEBUG && intent != null && YandexVotTestReceiver.ACTION_TEST_YANDEX_VOT.equals(intent.getAction())) {
-            Intent bcast = new Intent(intent);
-            bcast.setClass(this, YandexVotTestReceiver.class);
-            sendBroadcast(bcast);
-        }
+        VoxTestIntentHooks.forwardSplashTestIntent(this, intent);
     }
 
     @Override

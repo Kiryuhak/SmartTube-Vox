@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -91,7 +92,8 @@ public class SabrManifestParser {
                 formatInfo.getPoToken(),
                 formatInfo.getVideoId(),
                 createClientInfo(formatInfo),
-                formatInfo.getVisitorCookie());
+                formatInfo.getVisitorCookie(),
+                formatInfo.isLive() && !formatInfo.isLiveDvrEnabled());
     }
 
     private static long getDurationMs(MediaItemFormatInfo formatInfo) {
@@ -224,12 +226,15 @@ public class SabrManifestParser {
         // Increase offset a bit to compensate previous tweaks
         // Streams to check:
         // https://www.youtube.com/watch?v=drdemkJpgao
-        long offsetUnits = (long) segmentDurationUnits * mFormatInfo.getStartSegmentNum();
+        // Live segments: the chunk time from the server is absolute (since the stream start), but YouTube limits the viewing range.
+        // So don't shift the time and don't build the segment list: count the segments from the fixed segment duration.
+        long startSegmentNum = mFormatInfo.isLive() ? 0 : mFormatInfo.getStartSegmentNum();
+        long offsetUnits = (long) segmentDurationUnits * startSegmentNum;
 
         long timescale = unitsPerSecond;
         long presentationTimeOffset = offsetUnits;
         long duration = segmentDurationUnits;
-        long startNumber = mFormatInfo.getStartSegmentNum();
+        long startNumber = startSegmentNum;
         long endNumber = C.INDEX_UNSET;
         String url = mFormatInfo.getServerAbrStreamingUrl();
         UrlTemplate mediaTemplate = UrlTemplate.compile(url + "&sq=$Number$");
@@ -238,7 +243,7 @@ public class SabrManifestParser {
 
         RangedUri initialization = parseRangedUrl(format.getSourceUrl(), format.getInit());
 
-        List<SegmentTimelineElement> timeline = parseSegmentTimeline(offsetUnits, segmentDurationUnits, segmentCount);
+        List<SegmentTimelineElement> timeline = mFormatInfo.isLive() ? null : parseSegmentTimeline(offsetUnits, segmentDurationUnits, segmentCount);
 
         return new SegmentTemplate(
                 initialization,
@@ -306,16 +311,33 @@ public class SabrManifestParser {
     }
 
     private List<SegmentTimelineElement> parseSegmentTimeline(long elapsedTime, long duration, int segmentCount) {
-        List<SegmentTimelineElement> timeline = new ArrayList<>();
+        int count = Math.max(0, 1 + segmentCount);
+        return new LiveSegmentTimeline(elapsedTime, duration, count);
+    }
 
-        // From writeLiveMediaSegmentList
-        int count = 1 + segmentCount;
-        for (int i = 0; i < count; i++) {
-            timeline.add(new SegmentTimelineElement(elapsedTime, duration));
-            elapsedTime += duration;
+    private static final class LiveSegmentTimeline extends java.util.AbstractList<SegmentTimelineElement> implements java.util.RandomAccess {
+        private final long startTime;
+        private final long duration;
+        private final int count;
+
+        LiveSegmentTimeline(long startTime, long duration, int count) {
+            this.startTime = startTime;
+            this.duration = duration;
+            this.count = count;
         }
 
-        return timeline;
+        @Override
+        public SegmentTimelineElement get(int index) {
+            if (index < 0 || index >= count) {
+                throw new IndexOutOfBoundsException("Index: " + index + ", size: " + count);
+            }
+            return new SegmentTimelineElement(startTime + index * duration, duration);
+        }
+
+        @Override
+        public int size() {
+            return count;
+        }
     }
 
     private List<RangedUri> parseSegmentUrl(MediaFormat format) {
@@ -369,6 +391,7 @@ public class SabrManifestParser {
         String baseUrl = mFormatInfo.getServerAbrStreamingUrl();
         String label = mediaFormat.getQualityLabel();
         boolean isDrc = mediaFormat.isDrc();
+        boolean isVb = mediaFormat.isVb();
         long lastModified = Helpers.parseLong(mediaFormat.getLmt());
         String drmSchemeType = null;
         ArrayList<SchemeData> drmSchemeDatas = new ArrayList<>();
@@ -389,6 +412,7 @@ public class SabrManifestParser {
                         selectionFlags,
                         codecs,
                         isDrc,
+                        isVb,
                         lastModified);
 
         if (!TextUtils.isEmpty(mediaFormat.getXtags())
@@ -432,6 +456,7 @@ public class SabrManifestParser {
         String baseUrl = sub.getBaseUrl();
         String label = null;
         boolean isDrc = false;
+        boolean isVb = false;
         long lastModified = Format.NO_VALUE;
         String drmSchemeType = null;
         ArrayList<SchemeData> drmSchemeDatas = new ArrayList<>();
@@ -454,6 +479,7 @@ public class SabrManifestParser {
                         selectionFlags,
                         codecs,
                         isDrc,
+                        isVb,
                         lastModified);
 
         SegmentBase segmentBase = new SingleSegmentBase();
@@ -501,6 +527,7 @@ public class SabrManifestParser {
             @C.SelectionFlags int selectionFlags,
             String codecs,
             boolean isDrc,
+            boolean isVb,
             long lastModified) {
         String sampleMimeType = getSampleMimeType(containerMimeType, codecs);
         if (sampleMimeType != null) {
@@ -536,6 +563,7 @@ public class SabrManifestParser {
                         roleFlags,
                         language,
                         isDrc,
+                        isVb,
                         lastModified);
             } else if (mimeTypeIsRawText(sampleMimeType)) {
                 return Format.createTextContainerFormat(
@@ -715,13 +743,37 @@ public class SabrManifestParser {
 
     private ClientInfo createClientInfo(MediaItemFormatInfo formatInfo) {
         MediaItemFormatInfo.ClientInfo clientInfo = formatInfo.getClientInfo();
+        if (clientInfo == null) {
+            return ClientInfo.newBuilder().setClientName(ClientName.TVHTML5).build();
+        }
 
-        return ClientInfo.newBuilder()
-                .setClientName(ClientName.valueOf(clientInfo.getClientName().toUpperCase()))
-                .setClientVersion(clientInfo.getClientVersion())
-                .setOsName(clientInfo.getOsName())
-                .setOsVersion(clientInfo.getOsVersion())
-                .build();
+        ClientName clientName = ClientName.TVHTML5;
+        String nameStr = clientInfo.getClientName();
+        if (nameStr != null && !nameStr.isEmpty()) {
+            try {
+                clientName = ClientName.valueOf(nameStr.toUpperCase(java.util.Locale.ROOT));
+            } catch (Exception e) {
+                if ("TV".equalsIgnoreCase(nameStr) || "TVHTML5_SIMPLY_EMBEDDED_PLAYER".equalsIgnoreCase(nameStr)) {
+                    clientName = ClientName.TVHTML5;
+                } else if ("ANDROID_TESTSUITE".equalsIgnoreCase(nameStr)) {
+                    clientName = ClientName.ANDROID_TESTSUITE;
+                } else {
+                    clientName = ClientName.UNKNOWN_INTERFACE;
+                }
+            }
+        }
+
+        ClientInfo.Builder builder = ClientInfo.newBuilder().setClientName(clientName);
+        if (clientInfo.getClientVersion() != null) {
+            builder.setClientVersion(clientInfo.getClientVersion());
+        }
+        if (clientInfo.getOsName() != null) {
+            builder.setOsName(clientInfo.getOsName());
+        }
+        if (clientInfo.getOsVersion() != null) {
+            builder.setOsVersion(clientInfo.getOsVersion());
+        }
+        return builder.build();
     }
 
     /** A parsed Representation element. */

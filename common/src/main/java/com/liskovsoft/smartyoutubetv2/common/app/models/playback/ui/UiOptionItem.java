@@ -10,6 +10,9 @@ public class UiOptionItem implements OptionItem {
     private CharSequence mTitle;
     private CharSequence mDescription;
     private boolean mIsSelected;
+    private boolean mIsEnabled = true;
+    private int mIconResId;
+    private Runnable mUpdateListener;
     private FormatItem mFormat;
     private OptionCallback mCallback;
     private Object mData;
@@ -126,8 +129,50 @@ public class UiOptionItem implements OptionItem {
     }
 
     @Override
+    public void setTitle(CharSequence title) {
+        mTitle = title;
+    }
+
+    @Override
     public CharSequence getDescription() {
         return mDescription;
+    }
+
+    @Override
+    public void setDescription(CharSequence description) {
+        mDescription = description;
+    }
+
+    @Override
+    public boolean isEnabled() {
+        return mIsEnabled;
+    }
+
+    @Override
+    public void setEnabled(boolean enabled) {
+        mIsEnabled = enabled;
+    }
+
+    @Override
+    public int getIconResId() {
+        return mIconResId;
+    }
+
+    @Override
+    public void setIconResId(int iconResId) {
+        mIconResId = iconResId;
+    }
+
+    @Override
+    public void setUpdateListener(Runnable listener) {
+        mUpdateListener = listener;
+    }
+
+    @Override
+    public void notifyUpdated() {
+        if (mUpdateListener != null) {
+            mUpdateListener.run();
+        }
     }
 
     @Override

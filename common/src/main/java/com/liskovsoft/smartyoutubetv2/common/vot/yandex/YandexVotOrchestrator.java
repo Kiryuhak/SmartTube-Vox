@@ -77,9 +77,15 @@ public class YandexVotOrchestrator {
 
     private final Object lock = new Object();
     private static final int MAX_POST_UPLOAD_AUDIO_REQUESTED_RETRIES = 20;
+    public static final int MAX_WAITING_POLL_COUNT = 60;
+    public static final int MAX_CONSECUTIVE_STALLED_POLLS = 20;
     private final Set<String> completedUploadKeys = new HashSet<>();
     private final Set<String> inFlightUploadKeys = new HashSet<>();
     private int postUploadAudioRequestedCount = 0;
+    private int waitingPollCount = 0;
+    private int consecutiveStalledPolls = 0;
+    private int lastRemainingTime = -1;
+    private boolean isAttachedJob = false;
     private long generationCounter = 0;
     @NonNull private YandexVotState currentState = YandexVotState.idle();
     @Nullable private Listener listener;
@@ -177,6 +183,10 @@ public class YandexVotOrchestrator {
             cancelActiveOperationsLocked();
             gen = ++generationCounter;
             postUploadAudioRequestedCount = 0;
+            waitingPollCount = 0;
+            consecutiveStalledPolls = 0;
+            lastRemainingTime = -1;
+            isAttachedJob = false;
             newState = YandexVotState.requesting(
                     gen,
                     params.getVideoId(),
@@ -198,11 +208,51 @@ public class YandexVotOrchestrator {
         return gen;
     }
 
+    public long attachToExistingJob(@NonNull RequestParams params, @Nullable String translationId, int remainingSec) {
+        final long gen;
+        YandexVotState newState;
+        synchronized (lock) {
+            cancelActiveOperationsLocked();
+            gen = ++generationCounter;
+            postUploadAudioRequestedCount = 0;
+            waitingPollCount = 0;
+            consecutiveStalledPolls = 0;
+            lastRemainingTime = remainingSec;
+            isAttachedJob = true;
+            newState = YandexVotState.waiting(
+                    gen,
+                    params.getVideoId(),
+                    params.getVideoUrl(),
+                    translationId,
+                    remainingSec,
+                    params.isUseLiveVoices()
+            );
+            currentState = newState;
+            YandexVotLog.d(TAG, "VOT attachToExistingJob: gen=" + gen + " translationId=" + translationId + " remainingSec=" + remainingSec);
+            notifyListenerLocked(newState);
+
+            int delaySeconds = YandexVotTiming.pollDelaySeconds(remainingSec);
+            activePollFuture = scheduler.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    // Yandex /video-translation/translate requires firstRequest=true (field 5) on every poll/attach.
+                    executeRequest(gen, params, true, 0);
+                }
+            }, delaySeconds, TimeUnit.SECONDS);
+        }
+
+        return gen;
+    }
+
     public void cancel() {
         YandexVotState newState = null;
         synchronized (lock) {
             cancelActiveOperationsLocked();
             long gen = ++generationCounter;
+            waitingPollCount = 0;
+            consecutiveStalledPolls = 0;
+            lastRemainingTime = -1;
+            isAttachedJob = false;
             if (currentState.getStatus() != YandexVotState.Status.IDLE &&
                     currentState.getStatus() != YandexVotState.Status.CANCELLED) {
                 newState = YandexVotState.cancelled(
@@ -222,9 +272,34 @@ public class YandexVotOrchestrator {
             cancelActiveOperationsLocked();
             long gen = ++generationCounter;
             postUploadAudioRequestedCount = 0;
+            waitingPollCount = 0;
+            consecutiveStalledPolls = 0;
+            lastRemainingTime = -1;
+            isAttachedJob = false;
             currentState = YandexVotState.idle();
             YandexVotLog.d(TAG, "VOT reset: gen=" + gen);
             notifyListenerLocked(currentState);
+        }
+    }
+
+    public long nextGenerationId() {
+        synchronized (lock) {
+            cancelActiveOperationsLocked();
+            return ++generationCounter;
+        }
+    }
+
+    public long getCurrentGenerationId() {
+        synchronized (lock) {
+            return generationCounter;
+        }
+    }
+
+    public void ensureGenerationAtLeast(long minGen) {
+        synchronized (lock) {
+            if (minGen > generationCounter) {
+                generationCounter = minGen;
+            }
         }
     }
 
@@ -277,17 +352,19 @@ public class YandexVotOrchestrator {
                 return;
             }
 
-            if (result == null) {
+            if (result == null || result.isTransportError()) {
+                String errorMsg = (result != null && result.getMessage() != null) ? result.getMessage() : "Translation request failed";
+                String errorCat = (result != null && result.getErrorCategory() != null) ? result.getErrorCategory() : "network";
                 YandexVotState errorState = YandexVotState.error(
                         gen,
                         params.getVideoId(),
                         params.getVideoUrl(),
-                        "Translation request failed",
-                        "network",
+                        errorMsg,
+                        errorCat,
                         params.isUseLiveVoices()
                 );
                 currentState = errorState;
-                YandexVotLog.d(TAG, "VOT request error (null result): gen=" + gen);
+                YandexVotLog.d(TAG, "VOT request error: gen=" + gen + ", cat=" + errorCat);
                 notifyListenerLocked(errorState);
                 return;
             }
@@ -298,7 +375,30 @@ public class YandexVotOrchestrator {
             switch (status) {
                 case YandexVotApiClient.STATUS_FINISHED: {
                     postUploadAudioRequestedCount = 0;
-                    boolean receivedLively = params.isUseLiveVoices() && result.getAudioUrl() != null;
+                    String respLang = result.getResponseLanguage();
+                    if (respLang != null && !respLang.isEmpty()) {
+                        YandexVotLog.d(TAG, "VOT STATUS_FINISHED source language: " + respLang);
+                    }
+                    if (!com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxTranslationStateMachine.isValidAudioUrl(result.getAudioUrl())) {
+                        YandexVotLog.w(TAG, "VOT STATUS_FINISHED but audioUrl is invalid: gen=" + gen);
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.w(
+                                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.TRANSLATION,
+                                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.TRANSLATION_INVALID_AUDIO_URL,
+                                "Backend returned STATUS_FINISHED with invalid audio URL"
+                        );
+                        YandexVotState errorState = YandexVotState.error(
+                                gen,
+                                params.getVideoId(),
+                                params.getVideoUrl(),
+                                "Invalid translation audio URL",
+                                "invalid_audio_url",
+                                params.isUseLiveVoices()
+                        );
+                        currentState = errorState;
+                        notifyListenerLocked(errorState);
+                        break;
+                    }
+                    YandexVotState.VoiceType receivedVoice = YandexVotState.VoiceType.fromBoolean(result.getIsLivelyVoice());
                     YandexVotState readyState = YandexVotState.ready(
                             gen,
                             params.getVideoId(),
@@ -306,7 +406,7 @@ public class YandexVotOrchestrator {
                             result.getTranslationId(),
                             result.getAudioUrl(),
                             params.isUseLiveVoices(),
-                            receivedLively
+                            receivedVoice
                     );
                     currentState = readyState;
                     notifyListenerLocked(readyState);
@@ -315,8 +415,8 @@ public class YandexVotOrchestrator {
 
                 case YandexVotApiClient.STATUS_PART_CONTENT: {
                     postUploadAudioRequestedCount = 0;
-                    if (result.getAudioUrl() != null) {
-                        boolean receivedLively = params.isUseLiveVoices();
+                    if (com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxTranslationStateMachine.isValidAudioUrl(result.getAudioUrl())) {
+                        YandexVotState.VoiceType receivedVoice = YandexVotState.VoiceType.fromBoolean(result.getIsLivelyVoice());
                         YandexVotState readyState = YandexVotState.ready(
                                 gen,
                                 params.getVideoId(),
@@ -324,7 +424,7 @@ public class YandexVotOrchestrator {
                                 result.getTranslationId(),
                                 result.getAudioUrl(),
                                 params.isUseLiveVoices(),
-                                receivedLively
+                                receivedVoice
                         );
                         currentState = readyState;
                         notifyListenerLocked(readyState);
@@ -343,6 +443,25 @@ public class YandexVotOrchestrator {
 
                 case YandexVotApiClient.STATUS_AUDIO_REQUESTED: {
                     final String translationId = result.getTranslationId();
+                    if (!com.liskovsoft.smartyoutubetv2.common.vox.translation.VoxTranslationStateMachine.isValidTranslationId(translationId)) {
+                        YandexVotLog.w(TAG, "VOT STATUS_AUDIO_REQUESTED with invalid translationId: gen=" + gen);
+                        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.w(
+                                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.TRANSLATION,
+                                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.TRANSLATION_INVALID_ID,
+                                "Backend requested audio upload with invalid translationId"
+                        );
+                        YandexVotState errorState = YandexVotState.error(
+                                gen,
+                                params.getVideoId(),
+                                params.getVideoUrl(),
+                                "Invalid translation ID",
+                                "invalid_translation_id",
+                                params.isUseLiveVoices()
+                        );
+                        currentState = errorState;
+                        notifyListenerLocked(errorState);
+                        break;
+                    }
                     final String uploadKey = makeUploadKey(params.getVideoUrl(), translationId);
 
                     if (completedUploadKeys.contains(uploadKey)) {
@@ -427,6 +546,27 @@ public class YandexVotOrchestrator {
                     String category = YandexVotApiClient.isLivelyVoiceUnavailableError(msg)
                             ? "lively_unavailable"
                             : "api_failed";
+                    if ("lively_unavailable".equals(category) && params.isUseLiveVoices()) {
+                        YandexVotLog.i(TAG, "Lively voice unavailable for gen=" + gen + ", falling back to standard voice");
+                        final RequestParams fallbackParams = new RequestParams(
+                                params.getVideoId(),
+                                params.getVideoUrl(),
+                                params.getDuration(),
+                                params.getSourceLang(),
+                                params.getTargetLang(),
+                                params.getVideoTitle(),
+                                false,
+                                params.getOauthToken()
+                        );
+                        scheduler.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                executeRequest(gen, fallbackParams, true, 0);
+                            }
+                        });
+                        break;
+                    }
+
                     YandexVotState errorState = YandexVotState.error(
                             gen,
                             params.getVideoId(),
@@ -462,25 +602,45 @@ public class YandexVotOrchestrator {
 
         YandexVotAudioSource source = null;
         YandexVotAudioStreamReader reader = null;
+        YandexVotAudioSourceSelectionReason failureReason = YandexVotAudioSourceSelectionReason.SOURCE_ERROR;
+        int totalFormats = 0;
+        int audioCandidates = 0;
         try {
             if (sourceProvider != null) {
-                source = sourceProvider.getAudioSource(params.getVideoId(), params.getVideoUrl());
+                YandexVotAudioSourceSelectionResult selectionResult =
+                        sourceProvider.getAudioSourceResult(params.getVideoId(), params.getVideoUrl());
+                totalFormats = selectionResult.getTotalFormatsCount();
+                audioCandidates = selectionResult.getAudioCandidateCount();
+                source = selectionResult.getSource();
                 if (source != null) {
                     YandexVotLog.i(TAG, "source_selected itag=" + source.getItag()
-                            + " mime=" + source.getMimeType()
                             + " bitrate=" + source.getBitrate()
                             + " content_length=" + source.getContentLength());
                     reader = sourceProvider.getStreamReader(source);
+                    if (reader == null) {
+                        failureReason = YandexVotAudioSourceSelectionReason.SOURCE_ERROR;
+                    }
+                } else {
+                    failureReason = selectionResult.getReason();
                 }
             }
         } catch (Exception e) {
-            YandexVotLog.d(TAG, "VOT sourceProvider error: " + e.getMessage());
+            failureReason = YandexVotAudioSourceSelectionReason.SOURCE_ERROR;
+            YandexVotLog.d(TAG, "VOT sourceProvider error: " + e.getClass().getSimpleName());
         }
 
         if (source == null || reader == null) {
             synchronized (lock) {
                 inFlightUploadKeys.remove(uploadKey);
-                if (gen != generationCounter) return;
+                if (gen != generationCounter) {
+                    YandexVotLog.d(TAG, "VOT audio source lookup stale/cancelled: reason="
+                            + YandexVotAudioSourceSelectionReason.CANCELLED_OR_STALE.name()
+                            + " gen=" + gen);
+                    return;
+                }
+                YandexVotLog.w(TAG, "Audio source unavailable: reason=" + failureReason.name()
+                        + " totalFormats=" + totalFormats
+                        + " audioCandidates=" + audioCandidates);
                 YandexVotState errorState = YandexVotState.error(
                         gen,
                         params.getVideoId(),
@@ -619,12 +779,63 @@ public class YandexVotOrchestrator {
         activePollFuture = scheduler.schedule(new Runnable() {
             @Override
             public void run() {
-                executeRequest(gen, params, false, 0);
+                // Yandex /video-translation/translate requires firstRequest=true (field 5) on every poll.
+                executeRequest(gen, params, true, 0);
             }
         }, delaySeconds, TimeUnit.SECONDS);
     }
 
     private void schedulePollLocked(final long gen, final RequestParams params, final YandexVotApiClient.TranslationResult result) {
+        waitingPollCount++;
+        if (waitingPollCount > MAX_WAITING_POLL_COUNT) {
+            YandexVotLog.e(TAG, "VOT waiting poll count exceeded limit (" + MAX_WAITING_POLL_COUNT + "): gen=" + gen);
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.e(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.TRANSLATION,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.TRANSLATION_TIMEOUT,
+                    "Превышено максимальное число попыток опроса готовности перевода"
+            );
+            YandexVotState errorState = YandexVotState.error(
+                    gen,
+                    params.getVideoId(),
+                    params.getVideoUrl(),
+                    "Превышено время ожидания готовности перевода",
+                    "timeout",
+                    params.isUseLiveVoices()
+            );
+            currentState = errorState;
+            notifyListenerLocked(errorState);
+            return;
+        }
+
+        if (isAttachedJob) {
+            int remaining = result.getRemainingTime();
+            if (lastRemainingTime == -1 || (remaining > 0 && remaining < lastRemainingTime)) {
+                consecutiveStalledPolls = 0;
+                lastRemainingTime = remaining;
+            } else if (remaining >= 0 && remaining == lastRemainingTime) {
+                consecutiveStalledPolls++;
+                if (consecutiveStalledPolls >= MAX_CONSECUTIVE_STALLED_POLLS) {
+                    YandexVotLog.e(TAG, "VOT stalled job detected (" + consecutiveStalledPolls + " identical polls): gen=" + gen);
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.e(
+                            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.TRANSLATION,
+                            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.TRANSLATION_TIMEOUT,
+                            "Перевод завис на стороне сервера: прогресс отсутствует"
+                    );
+                    YandexVotState errorState = YandexVotState.error(
+                            gen,
+                            params.getVideoId(),
+                            params.getVideoUrl(),
+                            "Перевод завис: отсутствие прогресса",
+                            "job_stalled",
+                            params.isUseLiveVoices()
+                    );
+                    currentState = errorState;
+                    notifyListenerLocked(errorState);
+                    return;
+                }
+            }
+        }
+
         int delaySeconds = YandexVotTiming.pollDelaySeconds(result.getRemainingTime());
         YandexVotState waitingState = YandexVotState.waiting(
                 gen,
@@ -641,7 +852,8 @@ public class YandexVotOrchestrator {
         activePollFuture = scheduler.schedule(new Runnable() {
             @Override
             public void run() {
-                executeRequest(gen, params, false, 0);
+                // Yandex /video-translation/translate requires firstRequest=true (field 5) on every poll.
+                executeRequest(gen, params, true, 0);
             }
         }, delaySeconds, TimeUnit.SECONDS);
     }
@@ -653,6 +865,12 @@ public class YandexVotOrchestrator {
             } catch (Exception e) {
                 YandexVotLog.d(TAG, "VOT state listener exception: " + e.getMessage());
             }
+        }
+    }
+
+    public int getConsecutiveStalledPolls() {
+        synchronized (lock) {
+            return consecutiveStalledPolls;
         }
     }
 }

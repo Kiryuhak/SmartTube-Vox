@@ -30,6 +30,7 @@ import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.Row;
 import androidx.leanback.widget.RowPresenter;
 import androidx.leanback.widget.RowPresenter.ViewHolder;
+import androidx.leanback.widget.VerticalGridView;
 
 import com.github.vkay94.dtpv.DoubleTapPlayerAdapter;
 import com.github.vkay94.dtpv.DoubleTapPlayerView;
@@ -57,7 +58,11 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.PlaybackPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.PlaybackView;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.controller.ExoPlayerController;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.DebugInfoManager;
+import android.view.SurfaceView;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
+import com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxAppMedia3SessionBridge;
+import com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxEngineLifecycleCoordinator;
+import com.liskovsoft.smartyoutubetv2.tv.BuildConfig;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.SubtitleManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
@@ -112,12 +117,39 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private ShortsCardPresenter mShortsPresenter;
     private Map<Integer, VideoGroupObjectAdapter> mVideoGroupAdapters;
     private ExoPlayerController mExoPlayerController;
+    private VoxAppMedia3SessionBridge mMedia3SessionBridge;
+    private MediaItemFormatInfo mLastSabrFormatInfo;
+    private boolean mLegacyReleasedForMedia3 = false;
     private ExoPlayerInitializer mPlayerInitializer;
     private SubtitleManager mSubtitleManager;
     private DebugInfoManager mDebugInfoManager;
     private UriBackgroundManager mBackgroundManager;
     private RowsSupportFragment mRowsSupportFragment;
     private boolean mIsUIAnimationsEnabled = false;
+    private String mMediaSessionReleaseReason = "PLAYER_RELEASE";
+
+    public void setMediaSessionReleaseReason(String reason) {
+        mMediaSessionReleaseReason = reason;
+    }
+
+    @androidx.annotation.VisibleForTesting
+    public VoxAppMedia3SessionBridge getMedia3SessionBridgeForTesting() {
+        return mMedia3SessionBridge;
+    }
+
+    @androidx.annotation.VisibleForTesting
+    public com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRendererMetricsSnapshot getRendererMetricsSnapshotForTesting() {
+        if (!com.liskovsoft.smartyoutubetv2.common.BuildConfig.DEBUG) {
+            return com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRendererMetricsSnapshot.NOT_MEASURED;
+        }
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getRendererMetricsSnapshotForTesting();
+        }
+        if (mExoPlayerController != null) {
+            return mExoPlayerController.getRendererMetricsSnapshotForTesting();
+        }
+        return com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRendererMetricsSnapshot.NOT_MEASURED;
+    }
     private boolean mIsEngineBlocked;
     private MediaSessionCompat mMediaSession;
     private MediaSessionConnector mMediaSessionConnector;
@@ -144,6 +176,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         mPlaybackPresenter = PlaybackPresenter.instance(getContext());
         mPlaybackPresenter.setView(this);
         mExoPlayerController = new ExoPlayerController(getContext(), mPlaybackPresenter);
+        if (BuildConfig.DEBUG) {
+            mMedia3SessionBridge = new VoxAppMedia3SessionBridge(
+                getContext(),
+                BuildConfig.DEBUG,
+                mExoPlayerController
+            );
+        }
 
         // Fix open previous video
         if (mPlaybackPresenter.getVideo() != null) {
@@ -231,6 +270,9 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             initializePlayer();
         }
 
+        mIsControlsShownPreviously = false;
+        ensureFocus();
+
         // NOTE: don't move this into another place! Multiple components rely on it.
         mPlaybackPresenter.onViewResumed();
 
@@ -254,8 +296,45 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         //ExoPlayerInitializer.enableAudioFocus(mPlayer, false); // Disable focus in PIP
     }
 
+    public void ensureFocus() {
+        View root = getView();
+        if (root != null && getActivity() != null) {
+            VerticalGridView gridView = getVerticalGridView();
+            if (gridView != null) {
+                if (!gridView.hasFocus()) {
+                    gridView.setFocusable(true);
+                    gridView.requestFocus();
+                    com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxUiStateTracer.onFocusRestored("VerticalGridView", "PlaybackFragment", "GRID_NOT_FOCUSED");
+                }
+            } else {
+                View currentFocus = getActivity().getCurrentFocus();
+                if (currentFocus == null || !root.hasFocus()) {
+                    root.requestFocus();
+                    com.liskovsoft.smartyoutubetv2.common.vox.ui.VoxUiStateTracer.onFocusRestored("PlaybackRootView", "PlaybackFragment", "ROOT_NOT_FOCUSED");
+                }
+            }
+        }
+    }
+
+    public boolean handleFallbackKeyEvent(KeyEvent event) {
+        if (event == null || event.getAction() != KeyEvent.ACTION_DOWN) {
+            return false;
+        }
+        int keyCode = event.getKeyCode();
+        if (mPlaybackPresenter != null) {
+            return mPlaybackPresenter.onKeyDown(keyCode);
+        }
+        return false;
+    }
+
     public void onDispatchKeyEvent(KeyEvent event) {
-        // NOP
+        View root = getView();
+        if (root != null && getActivity() != null) {
+            View currentFocus = getActivity().getCurrentFocus();
+            if (currentFocus == null || !root.hasFocus()) {
+                ensureFocus();
+            }
+        }
     }
 
     public void onDispatchTouchEvent(MotionEvent event) {
@@ -290,7 +369,11 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             maybeReleasePlayer();
         }
 
-        mPlaybackPresenter.onFinish();
+        try {
+            mPlaybackPresenter.onFinish();
+        } catch (Exception e) {
+            Log.e(TAG, "onFinish: error on presenter onFinish: " + e.getMessage());
+        }
     }
 
     public void onPIPChanged(boolean isInPIP) {
@@ -379,14 +462,34 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void releasePlayer() {
+        boolean media3Released = true;
+        if (mMedia3SessionBridge != null) {
+            mMedia3SessionBridge.retireSession();
+            media3Released = mMedia3SessionBridge.isReleaseConfirmed();
+        }
+        mLastSabrFormatInfo = null;
         if (mPlayer != null) {
             Log.d(TAG, "releasePlayer: Start releasing player engine...");
             mPlaybackPresenter.onEngineReleased();
             destroyPlayerObjects();
         }
+        if (media3Released) {
+            mLegacyReleasedForMedia3 = false;
+        }
     }
 
     private void initializePlayer() {
+        if (mMedia3SessionBridge != null && !mMedia3SessionBridge.isReleaseConfirmed() && mMedia3SessionBridge.isMedia3Active()) {
+            Log.e(TAG, "initializePlayer blocked: prior Media3 release not confirmed");
+            return;
+        }
+        if (BuildConfig.DEBUG && mMedia3SessionBridge == null && mExoPlayerController != null && getContext() != null) {
+            mMedia3SessionBridge = new VoxAppMedia3SessionBridge(
+                getContext(),
+                BuildConfig.DEBUG,
+                mExoPlayerController
+            );
+        }
         if (mPlayer != null) {
             Log.d(TAG, "Skip player initialization.");
             return;
@@ -411,11 +514,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         setPlaybackSeekUiClient(null);
         setPlaybackRowPresenter(null);
         setOnKeyInterceptListener(null);
-        if (mRowsSupportFragment != null && mRowsSupportFragment.getVerticalGridView() != null) {
-            mRowsSupportFragment.getVerticalGridView().setAdapter(null);
-            mRowsSupportFragment.getBridgeAdapter().clear();
-            mRowsSupportFragment.getBridgeAdapter().getPresenterMapper().clear();
-            mRowsSupportFragment = null;
+        if (mRowsSupportFragment != null) {
+            mRowsSupportFragment.setAdapter(null);
         }
         if (mMediaSessionConnector != null) {
             mMediaSessionConnector.setPlayer(null);
@@ -428,19 +528,34 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             mMediaSession.setActive(false);
             mMediaSession.release();
             mMediaSession = null;
+            Map<String, String> ctx = new HashMap<>();
+            ctx.put("reason", mMediaSessionReleaseReason != null ? mMediaSessionReleaseReason : "PLAYER_RELEASE");
             com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
                     com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.BACKGROUND,
                     com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.BACKGROUND_MEDIASESSION_RELEASED,
-                    "MediaSession освобождена"
+                    "MediaSession освобождена",
+                    ctx
             );
+            mMediaSessionReleaseReason = "PLAYER_RELEASE";
         }
         if (mPlayerGlue != null) {
-            ((PlaybackTransportRowPresenter) mPlayerGlue.getPlaybackRowPresenter()).setOnActionLongClickedListener(null);
-            ((PlaybackTransportRowPresenter) mPlayerGlue.getPlaybackRowPresenter()).setOnActionClickedListener(null);
-            mPlayerGlue.getPlayerAdapter().onDetachedFromHost();
+            if (mPlayerGlue.getPlaybackRowPresenter() instanceof PlaybackTransportRowPresenter) {
+                PlaybackTransportRowPresenter rowPresenter = (PlaybackTransportRowPresenter) mPlayerGlue.getPlaybackRowPresenter();
+                rowPresenter.setOnActionLongClickedListener(null);
+                rowPresenter.setOnActionClickedListener(null);
+            }
+            if (mPlayerGlue.getPlayerAdapter() != null) {
+                mPlayerGlue.getPlayerAdapter().onDetachedFromHost();
+            }
             mPlayerGlue.setHost(null);
             mPlayerGlue = null;
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_CONTROLS_DETACHED,
+                    "VideoPlayerGlue отвязан от хоста и освобождён"
+            );
         }
+        mIsControlsShownPreviously = null;
         if (mDebugInfoManager != null) {
             mDebugInfoManager.show(false);
             mDebugInfoManager = null;
@@ -495,7 +610,15 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void createPlayerGlue() {
-        PlayerAdapter playerAdapter = new LeanbackPlayerAdapter(getContext(), mPlayer, UPDATE_DELAY_MS); // NOTE: possible context memory leak
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_CONTROLS_ATTACH_STARTED,
+                "Инициализация и привязка VideoPlayerGlue"
+        );
+        final LeanbackPlayerAdapter legacyAdapter = new LeanbackPlayerAdapter(getContext(), mPlayer, UPDATE_DELAY_MS); // NOTE: possible context memory leak
+        mMedia3PlayerAdapter = new HybridMedia3PlayerAdapter(legacyAdapter, UPDATE_DELAY_MS);
+        PlayerAdapter playerAdapter = mMedia3PlayerAdapter;
+        attachMedia3UiSyncListener();
 
         OnActionClickedListener playerActionListener = new PlayerActionListener();
         mPlayerGlue = new VideoPlayerGlue(getContext(), playerAdapter, playerActionListener) {
@@ -506,7 +629,14 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             }
         }; // NOTE: possible context memory leak
         mPlayerGlue.setHost(new SurfacePlaybackFragmentGlueHost(this));
+        com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.info(
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_CONTROLS_ATTACHED,
+                "VideoPlayerGlue успешно привязан к хосту"
+        );
         mPlayerGlue.setSeekEnabled(true);
+        // Static sabr timeline doesn't know the live stream state. Ask the controller when needed (like dash does)
+        mPlayerGlue.setLiveStateProvider(mExoPlayerController);
         mPlayerGlue.setControlsOverlayAutoHideEnabled(false); // don't show controls on some player events like play/pause/end
         StoryboardSeekDataProvider.setSeekProvider(mPlayerGlue);
         hideControlsOverlay(true); // fix player ui not synced correctly
@@ -514,6 +644,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         mIsUIAnimationsEnabled = getPlayerTweaksData().isUIAnimationsEnabled();
 
         mExoPlayerController.setPlayerView(mPlayerGlue);
+
+        Video currentVideo = mExoPlayerController.getVideo();
+        if (currentVideo != null) {
+            mPlayerGlue.setTitle(currentVideo.getTitleFull() != null ? currentVideo.getTitleFull() : "...");
+            mPlayerGlue.setSubtitle(currentVideo.getSecondTitleFull() != null ? createSubtitle(currentVideo) : "...");
+            mPlayerGlue.setVideo(currentVideo);
+        }
     }
 
     private void createSubtitleManager() {
@@ -861,6 +998,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void setVideo(Video video) {
+        mIsControlsShownPreviously = null;
         mExoPlayerController.setVideo(video);
 
         if (mPlayerGlue != null && video != null) {
@@ -931,16 +1069,18 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             return;
         }
 
-        // Fix interrupted progress (by suggestions, etc). The video player can handle these states correctly.
-        if (mExoPlayerController.isLoading() || mExoPlayerController.isBuffering()) {
+        if (!show) {
+            // Always allow hiding the spinner even if ExoPlayer.isLoading() is true (background chunk loading).
+            getProgressBarManager().hide();
             return;
         }
 
-        if (show) {
-            getProgressBarManager().show();
-        } else {
-            getProgressBarManager().hide();
+        // Fix interrupted progress (by suggestions, etc) when player is already buffering.
+        if (mExoPlayerController != null && mExoPlayerController.isBuffering()) {
+            return;
         }
+
+        getProgressBarManager().show();
     }
 
     @Override
@@ -970,86 +1110,280 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     // Begin Engine Events
 
+    private boolean ensureLegacyReadyForPlayback(String reason) {
+        if (mMedia3SessionBridge != null) {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult guard =
+                    mMedia3SessionBridge.ensureLegacySelectedChecked(reason);
+            if (!"recoverable_media3_sabr_fallback".equals(reason)
+                    && !"restore_after_blocked_media3_prepare".equals(reason)) {
+                mMedia3SessionBridge.recordDirectLegacyRoute(reason);
+            }
+            if (guard == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.BLOCKED_RELEASE_FAILED) {
+                Log.e(TAG, "Aborting Legacy route (" + reason + "): prior Media3 release failed");
+                return false;
+            }
+        }
+        if (mLegacyReleasedForMedia3 && mExoPlayerController != null && getContext() != null) {
+            createPlayer();
+            if (mPlayerGlue != null) {
+                if (mPlayerGlue.getPlayerAdapter() instanceof HybridMedia3PlayerAdapter) {
+                    ((HybridMedia3PlayerAdapter) mPlayerGlue.getPlayerAdapter())
+                            .rebindLegacy(new LeanbackPlayerAdapter(getContext(), mPlayer, UPDATE_DELAY_MS));
+                }
+                mExoPlayerController.setPlayerView(mPlayerGlue);
+            }
+            if (mMediaSessionConnector != null) {
+                mMediaSessionConnector.setPlayer(mPlayer);
+            }
+            mLegacyReleasedForMedia3 = false;
+        }
+        return true;
+    }
+
     @Override
     public void openSabr(MediaItemFormatInfo formatInfo) {
+        if (mMedia3SessionBridge != null) {
+            long startPositionMs = mExoPlayerController != null
+                    ? Math.max(0L, mExoPlayerController.getPositionMs())
+                    : 0L;
+            String channelId = getVideo() != null && getVideo().channelId != null
+                    ? getVideo().channelId
+                    : (formatInfo != null ? formatInfo.getChannelId() : null);
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult res =
+                    mMedia3SessionBridge.prepareSabrFormatInfoFromAppStateChecked(
+                            formatInfo,
+                            getSurfaceView() instanceof SurfaceView ? (SurfaceView) getSurfaceView() : null,
+                            startPositionMs,
+                            () -> {
+                                if (ensureLegacyReadyForPlayback("recoverable_media3_sabr_fallback")) {
+                                    mExoPlayerController.openSabr(formatInfo);
+                                }
+                            },
+                            channelId
+                    );
+            if (mMedia3SessionBridge.consumeLegacyReleased()) {
+                mLegacyReleasedForMedia3 = true;
+            }
+            if (res == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.MEDIA3_HANDLED) {
+                mLastSabrFormatInfo = formatInfo;
+                mLegacyReleasedForMedia3 = true;
+                attachMedia3UiSyncListener();
+                if (mMedia3PlayerAdapter != null) {
+                    mMedia3PlayerAdapter.syncFromMedia3State(mMedia3SessionBridge.isPlaying());
+                }
+                if (mMedia3SessionBridge.getFirstFrameRendered() || !mMedia3SessionBridge.isBuffering()) {
+                    showProgressBar(false);
+                    notifyMedia3VideoLoadedIfNeeded();
+                }
+                return;
+            }
+            if (res == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.BLOCKED_RELEASE_FAILED
+                    || res == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.BLOCKED_POLICY_DENIED) {
+                Log.e(TAG, "Aborting openSabr: " + res);
+                if (mLegacyReleasedForMedia3) {
+                    ensureLegacyReadyForPlayback("restore_after_blocked_media3_prepare");
+                }
+                showProgressBar(false);
+                return;
+            }
+        }
+        if (!ensureLegacyReadyForPlayback("sabr_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openSabr(formatInfo);
     }
 
     @Override
     public void openDash(MediaItemFormatInfo formatInfo) {
+        if (!ensureLegacyReadyForPlayback("dash_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openDash(formatInfo);
     }
 
     @Override
     public void openDash(InputStream dashManifest) {
+        if (!ensureLegacyReadyForPlayback("dash_stream_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openDash(dashManifest);
     }
 
     @Override
     public void openDashUrl(String dashManifestUrl) {
+        if (!ensureLegacyReadyForPlayback("dash_url_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openDashUrl(dashManifestUrl);
     }
 
     @Override
     public void openHlsUrl(String hlsPlaylistUrl) {
+        if (!ensureLegacyReadyForPlayback("hls_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openHlsUrl(hlsPlaylistUrl);
     }
 
     @Override
     public void openUrlList(List<String> urlList) {
+        if (mMedia3SessionBridge != null) {
+            com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult res =
+                    mMedia3SessionBridge.prepareUrlListChecked(
+                            urlList,
+                            getSurfaceView() instanceof SurfaceView ? (SurfaceView) getSurfaceView() : null,
+                            0L
+                    );
+            if (mMedia3SessionBridge.consumeLegacyReleased()) {
+                mLegacyReleasedForMedia3 = true;
+            }
+            if (res == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.MEDIA3_HANDLED) {
+                mLastSabrFormatInfo = null;
+                mLegacyReleasedForMedia3 = true;
+                attachMedia3UiSyncListener();
+                if (mMedia3PlayerAdapter != null) {
+                    mMedia3PlayerAdapter.syncFromMedia3State(mMedia3SessionBridge.isPlaying());
+                }
+                if (mMedia3SessionBridge.getFirstFrameRendered() || !mMedia3SessionBridge.isBuffering()) {
+                    showProgressBar(false);
+                    notifyMedia3VideoLoadedIfNeeded();
+                }
+                return;
+            }
+            if (res == com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxRouteGuardResult.BLOCKED_RELEASE_FAILED) {
+                Log.e(TAG, "Aborting openUrlList: prior Media3 release failed");
+                return;
+            }
+        }
+        if (!ensureLegacyReadyForPlayback("url_list_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openUrlList(urlList);
     }
 
     @Override
     public void openMerged(MediaItemFormatInfo formatInfo, String hlsPlaylistUrl) {
+        if (!ensureLegacyReadyForPlayback("merged_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openMerged(formatInfo, hlsPlaylistUrl);
     }
 
     @Override
     public void openMerged(InputStream dashManifest, String hlsPlaylistUrl) {
+        if (!ensureLegacyReadyForPlayback("merged_stream_requires_legacy")) {
+            return;
+        }
         mExoPlayerController.openMerged(dashManifest, hlsPlaylistUrl);
     }
 
     @Override
+    public long getBufferedPositionMs() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getBufferedPositionMs();
+        }
+        return mExoPlayerController != null ? mExoPlayerController.getBufferedPositionMs() : 0L;
+    }
+
     public long getPositionMs() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getPositionMs();
+        }
         return mExoPlayerController.getPositionMs();
     }
 
     @Override
     public void setPositionMs(long positionMs) {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            mMedia3SessionBridge.setPositionMs(positionMs);
+            return;
+        }
         mExoPlayerController.setPositionMs(positionMs);
     }
 
     @Override
     public long getDurationMs() {
-        long durationMs = mExoPlayerController.getDurationMs();
-
-        long liveDurationMs = getVideo() != null ? getVideo().getLiveDurationMs() : 0;
-
-        if (durationMs > Video.MAX_LIVE_DURATION_MS && liveDurationMs != 0) {
-            durationMs = liveDurationMs;
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getDurationMs();
         }
-
-        return durationMs;
+        return mExoPlayerController.getDurationMs();
     }
 
     @Override
     public void setPlayWhenReady(boolean play) {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            mMedia3SessionBridge.setPlayWhenReady(play);
+            return;
+        }
         mExoPlayerController.setPlayWhenReady(play);
     }
 
     @Override
     public boolean getPlayWhenReady() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getPlayWhenReady();
+        }
         return mExoPlayerController.getPlayWhenReady();
     }
 
     @Override
     public boolean isPlaying() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.isPlaying();
+        }
         return mExoPlayerController.isPlaying();
+    }
+
+    private HybridMedia3PlayerAdapter mMedia3PlayerAdapter;
+    private long mLastMedia3VideoLoadedGen = -1L;
+
+    private void notifyMedia3VideoLoadedIfNeeded() {
+        if (mMedia3SessionBridge == null || !mMedia3SessionBridge.isMedia3Active() || mPlaybackPresenter == null) {
+            return;
+        }
+        long gen = mMedia3SessionBridge.getActiveGeneration();
+        if (gen <= 0L || gen == mLastMedia3VideoLoadedGen) {
+            return;
+        }
+        Video activeVideo = getVideo();
+        if (activeVideo == null) {
+            return;
+        }
+        mLastMedia3VideoLoadedGen = gen;
+        mPlaybackPresenter.onVideoLoaded(activeVideo);
+    }
+
+    private void attachMedia3UiSyncListener() {
+        if (mMedia3SessionBridge != null) {
+            mMedia3SessionBridge.setUiSyncListener(new com.liskovsoft.smartyoutubetv2.common.vox.playback.engine.VoxAppMedia3SessionBridge.Media3UiSyncListener() {
+                @Override
+                public void onMedia3UiStateChanged(boolean isPlaying, boolean isBuffering, long durationMs) {
+                    showProgressBar(isBuffering);
+                    if (mMedia3PlayerAdapter != null) {
+                        mMedia3PlayerAdapter.syncFromMedia3State(isPlaying);
+                    }
+                    if (!isBuffering || durationMs > 0L || isPlaying) {
+                        notifyMedia3VideoLoadedIfNeeded();
+                    }
+                }
+
+                @Override
+                public void onMedia3FirstFrameRendered() {
+                    showProgressBar(false);
+                    if (mMedia3PlayerAdapter != null) {
+                        mMedia3PlayerAdapter.syncFromMedia3State(isPlaying());
+                    }
+                    notifyMedia3VideoLoadedIfNeeded();
+                }
+            });
+        }
     }
 
     @Override
     public boolean isLoading() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.isBuffering();
+        }
         return mExoPlayerController.isLoading();
     }
 
@@ -1065,11 +1399,63 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public List<FormatItem> getSubtitleFormats() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active() && mLastSabrFormatInfo != null) {
+            return buildMedia3SubtitleFormats(mLastSabrFormatInfo);
+        }
         return mExoPlayerController.getSubtitleFormats();
+    }
+
+    private List<FormatItem> buildMedia3SubtitleFormats(MediaItemFormatInfo formatInfo) {
+        List<com.liskovsoft.mediaserviceinterfaces.data.MediaSubtitle> subs =
+                formatInfo != null ? formatInfo.getSubtitles() : null;
+        if (subs == null || subs.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        FormatItem activeSub = getContext() != null
+                ? com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData.instance(getContext()).getLastSubtitleFormat()
+                : FormatItem.SUBTITLE_NONE;
+        boolean anySelected = false;
+        List<FormatItem> items = new java.util.ArrayList<>(subs.size() + 1);
+        items.add(com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem.fromMediaSubtitle(null, false));
+        for (com.liskovsoft.mediaserviceinterfaces.data.MediaSubtitle sub : subs) {
+            if (sub == null || sub.getLanguageCode() == null) {
+                continue;
+            }
+            FormatItem candidate = com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem.fromMediaSubtitle(sub, false);
+            boolean sel = activeSub != null && !activeSub.isDefault() && activeSub.equals(candidate);
+            if (sel) {
+                anySelected = true;
+            }
+            items.add(com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem.fromMediaSubtitle(sub, sel));
+        }
+        if (!anySelected && !items.isEmpty()) {
+            items.set(0, com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.ExoFormatItem.fromMediaSubtitle(null, true));
+        }
+        return items;
     }
 
     @Override
     public void setFormat(FormatItem formatItem) {
+        if (mMedia3SessionBridge != null
+                && mMedia3SessionBridge.isMedia3Active()
+                && formatItem != null
+                && formatItem.getType() == FormatItem.TYPE_SUBTITLE
+                && !formatItem.isDefault()) {
+            MediaItemFormatInfo sabrInfo = mLastSabrFormatInfo;
+            long resumePosMs = mMedia3SessionBridge.getPositionMs();
+            if (getContext() != null) {
+                com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData.instance(getContext()).setFormat(formatItem);
+            }
+            if (sabrInfo != null && ensureLegacyReadyForPlayback("subtitles_require_legacy")) {
+                mLastSabrFormatInfo = null;
+                mExoPlayerController.openSabr(sabrInfo);
+                if (resumePosMs > 0L) {
+                    mExoPlayerController.setPositionMs(resumePosMs);
+                }
+                mExoPlayerController.selectFormat(formatItem);
+            }
+            return;
+        }
         // Android 4.4 fix for format selection dialog (player destroyed when dialog is focused)
         mExoPlayerController.selectFormat(formatItem);
     }
@@ -1151,12 +1537,29 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public float getVolume() {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            return mMedia3SessionBridge.getVolume();
+        }
         return mExoPlayerController.getVolume();
     }
 
     @Override
     public void setVolume(float volume) {
+        if (mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active()) {
+            mMedia3SessionBridge.setVolume(volume);
+            return;
+        }
         mExoPlayerController.setVolume(volume);
+    }
+
+    @Override
+    public void setVolumeBoosterSuppressed(boolean suppressed) {
+        if (mPlayerInitializer != null) {
+            mPlayerInitializer.setVolumeBoosterSuppressed(suppressed);
+        }
+        if (mExoPlayerController != null) {
+            mExoPlayerController.setVolumeBoosterSuppressed(suppressed);
+        }
     }
 
     @Override
@@ -1194,6 +1597,16 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         setGravity(gravity);
     }
 
+    @Override
+    public Throwable getUnthrownError() {
+        return mExoPlayerController.getUnthrownError();
+    }
+
+    @Override
+    public long getRenderedVideoFramesCount() {
+        return mExoPlayerController != null ? mExoPlayerController.getRenderedVideoFramesCount() : -1L;
+    }
+
     // End Engine Events
 
     @Override
@@ -1205,6 +1618,9 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         // Fix situations when engine didn't properly destroyed.
         // E.g. after closing dialogs.
         releasePlayer();
+        if (mMedia3SessionBridge == null || mMedia3SessionBridge.isReleaseConfirmed()) {
+            mMedia3SessionBridge = null;
+        }
 
         if (mPlaybackPresenter.getView() == this) {
             mPlaybackPresenter.onViewDestroyed();
@@ -1226,6 +1642,15 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         if (activity != null) {
             activity.finish();
+        }
+    }
+
+    @Override
+    public void enterBackgroundAudioOnly() {
+        LeanbackActivity activity = getLeanbackActivity();
+
+        if (activity instanceof PlaybackActivity) {
+            ((PlaybackActivity) activity).enterBackgroundAudioOnly();
         }
     }
 
@@ -1260,9 +1685,27 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void showControlsOverlay(boolean runAnimation) {
         super.showControlsOverlay(mIsUIAnimationsEnabled);
 
-        // Do throttle. Called so many times. Rely on boxing because initial state is unknown.
-        if (mIsControlsShownPreviously != null && mIsControlsShownPreviously) {
+        boolean leanbackVisible = isControlsOverlayVisible();
+        // Do throttle only if both our state and Leanback indicate it's already visible
+        if (mIsControlsShownPreviously != null && mIsControlsShownPreviously && leanbackVisible) {
             return;
+        }
+
+        if (mIsControlsShownPreviously != null && mIsControlsShownPreviously && !leanbackVisible) {
+            com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxSafeLogger.warn(
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCategory.UI,
+                    com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_STATE_INCONSISTENT,
+                    "Рассинхронизация состояния HUD: mIsControlsShownPreviously=true, но Leanback скрыт. Сброс состояния."
+            );
+            if (getContext() != null) {
+                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxDiagnosticsScheduler.instance(getContext())
+                        .triggerIncident(
+                                com.liskovsoft.smartyoutubetv2.common.vox.diagnostics.VoxLogCode.HUD_STATE_INCONSISTENT,
+                                mPlaybackPresenter != null && mPlaybackPresenter.getVideo() != null ? mPlaybackPresenter.getVideo().videoId : null,
+                                "hud_" + System.identityHashCode(this),
+                                false
+                        );
+            }
         }
 
         updatePlayerBackground();
@@ -1282,8 +1725,9 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void hideControlsOverlay(boolean runAnimation) {
         super.hideControlsOverlay(mIsUIAnimationsEnabled);
 
-        // Do throttle. Called so many times. Rely on boxing because initial state is unknown.
-        if (mIsControlsShownPreviously != null && !mIsControlsShownPreviously) {
+        boolean leanbackVisible = isControlsOverlayVisible();
+        // Do throttle only if both our state and Leanback indicate it's already hidden
+        if (mIsControlsShownPreviously != null && !mIsControlsShownPreviously && !leanbackVisible) {
             return;
         }
 
@@ -1361,6 +1805,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     public void updateVoiceTranslatePendingEta(int remainingTimeSec) {
         if (mPlayerGlue != null) {
             mPlayerGlue.updateVoiceTranslatePendingEta(remainingTimeSec);
+        }
+    }
+
+    @Override
+    public void updateVoiceTranslateProgress(int progressPercent, int stage) {
+        if (mPlayerGlue != null) {
+            mPlayerGlue.updateVoiceTranslateProgress(progressPercent, stage);
         }
     }
 
@@ -1699,5 +2150,266 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     private PlayerTweaksData getPlayerTweaksData() {
         return PlayerTweaksData.instance(getContext());
+    }
+
+    private final class HybridMedia3PlayerAdapter extends PlayerAdapter implements Runnable {
+        private LeanbackPlayerAdapter mLegacy;
+        private final android.os.Handler mTickHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        private final int mUpdateDelayMs;
+        private boolean mAttached;
+        private boolean mLegacyDetached;
+        private boolean mProgressUpdatingEnabled = true;
+        private boolean mLastPrepared;
+        private boolean mLastPlaying;
+        private androidx.leanback.media.PlaybackGlueHost mAttachedHost;
+        private PlayerAdapter.Callback mLegacyCallback;
+
+        HybridMedia3PlayerAdapter(LeanbackPlayerAdapter legacy, int updateDelayMs) {
+            mLegacy = legacy;
+            mUpdateDelayMs = updateDelayMs;
+        }
+
+        void rebindLegacy(LeanbackPlayerAdapter newLegacy) {
+            if (newLegacy == null) {
+                return;
+            }
+            if (mLegacy != null) {
+                if (!mLegacyDetached) {
+                    mLegacyDetached = true;
+                    mLegacy.onDetachedFromHost();
+                }
+                mLegacy.setCallback(null);
+            }
+            mLegacy = newLegacy;
+            if (mLegacyCallback != null) {
+                mLegacy.setCallback(mLegacyCallback);
+            }
+            if (mAttached && mAttachedHost != null) {
+                mLegacyDetached = false;
+                mLegacy.onAttachedToHost(mAttachedHost);
+            }
+        }
+
+        private boolean isMedia3() {
+            return mMedia3SessionBridge != null && mMedia3SessionBridge.isMedia3Active();
+        }
+
+        @Override
+        public void onAttachedToHost(androidx.leanback.media.PlaybackGlueHost host) {
+            mAttached = true;
+            mAttachedHost = host;
+            mLegacyDetached = false;
+            mLegacyCallback = new PlayerAdapter.Callback() {
+                @Override
+                public void onPlayStateChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onPlayStateChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onPreparedStateChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onPreparedStateChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onPlayCompleted(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onPlayCompleted(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onCurrentPositionChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onCurrentPositionChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onBufferedPositionChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onBufferedPositionChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onDurationChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onDurationChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+
+                @Override
+                public void onVideoSizeChanged(PlayerAdapter adapter, int width, int height) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onVideoSizeChanged(HybridMedia3PlayerAdapter.this, width, height);
+                    }
+                }
+
+                @Override
+                public void onError(PlayerAdapter adapter, int errorCode, String errorMessage) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onError(HybridMedia3PlayerAdapter.this, errorCode, errorMessage);
+                    }
+                }
+
+                @Override
+                public void onMetadataChanged(PlayerAdapter adapter) {
+                    if (mAttached && !isMedia3() && HybridMedia3PlayerAdapter.this.getCallback() != null) {
+                        HybridMedia3PlayerAdapter.this.getCallback().onMetadataChanged(HybridMedia3PlayerAdapter.this);
+                    }
+                }
+            };
+            mLegacy.setCallback(mLegacyCallback);
+            mLegacy.onAttachedToHost(host);
+            mTickHandler.removeCallbacks(this);
+            if (mProgressUpdatingEnabled) {
+                mTickHandler.post(this);
+            }
+        }
+
+        @Override
+        public void onDetachedFromHost() {
+            mAttached = false;
+            mTickHandler.removeCallbacks(this);
+            if (!mLegacyDetached) {
+                mLegacyDetached = true;
+                mLegacy.onDetachedFromHost();
+            }
+        }
+
+        @Override
+        public void setProgressUpdatingEnabled(boolean enable) {
+            mProgressUpdatingEnabled = enable;
+            mLegacy.setProgressUpdatingEnabled(enable);
+            mTickHandler.removeCallbacks(this);
+            if (mAttached && enable) {
+                mTickHandler.post(this);
+            }
+        }
+
+        @Override
+        public boolean isPrepared() {
+            return isMedia3() ? (getDurationMs() > 0L || mMedia3SessionBridge.isMedia3Active()) : mLegacy.isPrepared();
+        }
+
+        @Override
+        public void play() {
+            if (isMedia3()) {
+                setPlayWhenReady(true);
+                if (getCallback() != null) {
+                    getCallback().onPlayStateChanged(this);
+                }
+            } else {
+                mLegacy.play();
+            }
+        }
+
+        @Override
+        public void pause() {
+            if (isMedia3()) {
+                setPlayWhenReady(false);
+                if (getCallback() != null) {
+                    getCallback().onPlayStateChanged(this);
+                }
+            } else {
+                mLegacy.pause();
+            }
+        }
+
+        @Override
+        public void seekTo(long positionMs) {
+            if (isMedia3()) {
+                long dur = getDurationMs();
+                long clamped = dur > 0L ? Math.max(0L, Math.min(positionMs, dur)) : Math.max(0L, positionMs);
+                setPositionMs(clamped);
+                if (getCallback() != null) {
+                    getCallback().onCurrentPositionChanged(this);
+                }
+            } else {
+                mLegacy.seekTo(positionMs);
+            }
+        }
+
+        @Override
+        public boolean isPlaying() {
+            return isMedia3() ? PlaybackFragment.this.isPlaying() : mLegacy.isPlaying();
+        }
+
+        @Override
+        public long getDuration() {
+            return isMedia3() ? getDurationMs() : mLegacy.getDuration();
+        }
+
+        @Override
+        public long getCurrentPosition() {
+            return isMedia3() ? getPositionMs() : mLegacy.getCurrentPosition();
+        }
+
+        @Override
+        public long getBufferedPosition() {
+            return isMedia3() ? getBufferedPositionMs() : mLegacy.getBufferedPosition();
+        }
+
+        @Override
+        public long getSupportedActions() {
+            return mLegacy.getSupportedActions();
+        }
+
+        void syncFromMedia3State(boolean isPlaying) {
+            if (!mAttached || !isMedia3()) {
+                return;
+            }
+            if (mProgressUpdatingEnabled != isPlaying) {
+                setProgressUpdatingEnabled(isPlaying);
+            }
+            if (getCallback() != null) {
+                boolean prep = isPrepared();
+                if (prep != mLastPrepared) {
+                    mLastPrepared = prep;
+                    getCallback().onPreparedStateChanged(this);
+                }
+                if (isPlaying != mLastPlaying) {
+                    mLastPlaying = isPlaying;
+                    getCallback().onPlayStateChanged(this);
+                }
+                getCallback().onDurationChanged(this);
+                getCallback().onCurrentPositionChanged(this);
+                getCallback().onBufferedPositionChanged(this);
+            }
+        }
+
+        @Override
+        public void run() {
+            if (!mAttached) {
+                return;
+            }
+            if (isMedia3() && getCallback() != null) {
+                boolean prep = isPrepared();
+                boolean play = isPlaying();
+                if (prep != mLastPrepared) {
+                    mLastPrepared = prep;
+                    getCallback().onPreparedStateChanged(this);
+                }
+                if (play != mLastPlaying) {
+                    mLastPlaying = play;
+                    getCallback().onPlayStateChanged(this);
+                }
+                getCallback().onDurationChanged(this);
+                getCallback().onCurrentPositionChanged(this);
+                getCallback().onBufferedPositionChanged(this);
+            }
+            mTickHandler.postDelayed(this, mUpdateDelayMs);
+        }
+    }
+
+    public String getDebugLiveDvrSnapshot() {
+        if (!com.liskovsoft.smartyoutubetv2.tv.BuildConfig.DEBUG || mExoPlayerController == null) {
+            return "debug_disabled";
+        }
+        return mExoPlayerController.getDebugLiveDvrSnapshot();
     }
 }

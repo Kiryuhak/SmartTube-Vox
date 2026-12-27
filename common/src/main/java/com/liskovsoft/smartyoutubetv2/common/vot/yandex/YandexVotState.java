@@ -38,8 +38,23 @@ public final class YandexVotState {
     private final int totalParts;
     private final String errorMessage;
     private final String errorCategory;
+    public enum VoiceType {
+        UNKNOWN,
+        STANDARD,
+        LIVELY;
+
+        @NonNull
+        public static VoiceType fromBoolean(@Nullable Boolean isLivelyVoice) {
+            if (isLivelyVoice == null) {
+                return UNKNOWN;
+            }
+            return isLivelyVoice ? LIVELY : STANDARD;
+        }
+    }
+
     private final boolean requestedLively;
-    private final boolean receivedLively;
+    @NonNull
+    private final VoiceType receivedVoiceType;
 
     public YandexVotState(
             @NonNull Status status,
@@ -56,6 +71,26 @@ public final class YandexVotState {
             boolean requestedLively,
             boolean receivedLively
     ) {
+        this(status, generationId, videoId, videoUrl, translationId, audioUrl, remainingSeconds,
+                currentPart, totalParts, errorMessage, errorCategory, requestedLively,
+                receivedLively ? VoiceType.LIVELY : VoiceType.STANDARD);
+    }
+
+    public YandexVotState(
+            @NonNull Status status,
+            long generationId,
+            @Nullable String videoId,
+            @Nullable String videoUrl,
+            @Nullable String translationId,
+            @Nullable String audioUrl,
+            int remainingSeconds,
+            int currentPart,
+            int totalParts,
+            @Nullable String errorMessage,
+            @Nullable String errorCategory,
+            boolean requestedLively,
+            @NonNull VoiceType receivedVoiceType
+    ) {
         this.status = status != null ? status : Status.IDLE;
         this.generationId = generationId;
         this.videoId = videoId;
@@ -68,64 +103,72 @@ public final class YandexVotState {
         this.errorMessage = errorMessage;
         this.errorCategory = errorCategory;
         this.requestedLively = requestedLively;
-        this.receivedLively = receivedLively;
+        this.receivedVoiceType = receivedVoiceType != null ? receivedVoiceType : VoiceType.UNKNOWN;
     }
 
     @NonNull
     public static YandexVotState idle() {
-        return new YandexVotState(Status.IDLE, 0, null, null, null, null, 0, 0, 0, null, null, false, false);
+        return new YandexVotState(Status.IDLE, 0, null, null, null, null, 0, 0, 0, null, null, false, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState requesting(long generationId, @Nullable String videoId, @Nullable String videoUrl, boolean requestedLively) {
-        return new YandexVotState(Status.REQUESTING, generationId, videoId, videoUrl, null, null, 0, 0, 0, null, null, requestedLively, false);
+        return new YandexVotState(Status.REQUESTING, generationId, videoId, videoUrl, null, null, 0, 0, 0, null, null, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState waiting(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                          @Nullable String translationId, int remainingSeconds, boolean requestedLively) {
-        return new YandexVotState(Status.WAITING, generationId, videoId, videoUrl, translationId, null, remainingSeconds, 0, 0, null, null, requestedLively, false);
+        return new YandexVotState(Status.WAITING, generationId, videoId, videoUrl, translationId, null, remainingSeconds, 0, 0, null, null, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState audioRequired(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                                @Nullable String translationId, boolean requestedLively) {
-        return new YandexVotState(Status.AUDIO_REQUIRED, generationId, videoId, videoUrl, translationId, null, 0, 0, 0, null, null, requestedLively, false);
+        return new YandexVotState(Status.AUDIO_REQUIRED, generationId, videoId, videoUrl, translationId, null, 0, 0, 0, null, null, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState preparingAudio(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                                 @Nullable String translationId, boolean requestedLively) {
-        return new YandexVotState(Status.PREPARING_AUDIO, generationId, videoId, videoUrl, translationId, null, 0, 0, 0, null, null, requestedLively, false);
+        return new YandexVotState(Status.PREPARING_AUDIO, generationId, videoId, videoUrl, translationId, null, 0, 0, 0, null, null, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState uploading(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                            @Nullable String translationId, int currentPart, int totalParts, boolean requestedLively) {
-        return new YandexVotState(Status.UPLOADING, generationId, videoId, videoUrl, translationId, null, 0, currentPart, totalParts, null, null, requestedLively, false);
+        return new YandexVotState(Status.UPLOADING, generationId, videoId, videoUrl, translationId, null, 0, currentPart, totalParts, null, null, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState ready(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                        @Nullable String translationId, @Nullable String audioUrl,
                                        boolean requestedLively, boolean receivedLively) {
-        return new YandexVotState(Status.READY, generationId, videoId, videoUrl, translationId, audioUrl, 0, 0, 0, null, null, requestedLively, receivedLively);
+        return new YandexVotState(Status.READY, generationId, videoId, videoUrl, translationId, audioUrl, 0, 0, 0, null, null, requestedLively,
+                receivedLively ? VoiceType.LIVELY : VoiceType.STANDARD);
+    }
+
+    @NonNull
+    public static YandexVotState ready(long generationId, @Nullable String videoId, @Nullable String videoUrl,
+                                       @Nullable String translationId, @Nullable String audioUrl,
+                                       boolean requestedLively, @NonNull VoiceType receivedVoiceType) {
+        return new YandexVotState(Status.READY, generationId, videoId, videoUrl, translationId, audioUrl, 0, 0, 0, null, null, requestedLively, receivedVoiceType);
     }
 
     @NonNull
     public static YandexVotState cancelled(long generationId, @Nullable String videoId, @Nullable String videoUrl) {
-        return new YandexVotState(Status.CANCELLED, generationId, videoId, videoUrl, null, null, 0, 0, 0, null, null, false, false);
+        return new YandexVotState(Status.CANCELLED, generationId, videoId, videoUrl, null, null, 0, 0, 0, null, null, false, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState error(long generationId, @Nullable String videoId, @Nullable String videoUrl,
                                        @Nullable String errorMessage, @Nullable String errorCategory, boolean requestedLively) {
-        return new YandexVotState(Status.ERROR, generationId, videoId, videoUrl, null, null, 0, 0, 0, errorMessage, errorCategory, requestedLively, false);
+        return new YandexVotState(Status.ERROR, generationId, videoId, videoUrl, null, null, 0, 0, 0, errorMessage, errorCategory, requestedLively, VoiceType.UNKNOWN);
     }
 
     @NonNull
     public static YandexVotState error(long generationId, @Nullable String errorMessage, @Nullable String errorCategory) {
-        return new YandexVotState(Status.ERROR, generationId, null, null, null, null, 0, 0, 0, errorMessage, errorCategory, false, false);
+        return new YandexVotState(Status.ERROR, generationId, null, null, null, null, 0, 0, 0, errorMessage, errorCategory, false, VoiceType.UNKNOWN);
     }
 
     @NonNull
@@ -184,7 +227,19 @@ public final class YandexVotState {
     }
 
     public boolean isReceivedLively() {
-        return receivedLively;
+        return receivedVoiceType == VoiceType.LIVELY;
+    }
+
+    @NonNull
+    public VoiceType getReceivedVoiceType() {
+        return receivedVoiceType;
+    }
+
+    @Nullable
+    public Boolean getReceivedLivelyVoice() {
+        if (receivedVoiceType == VoiceType.LIVELY) return Boolean.TRUE;
+        if (receivedVoiceType == VoiceType.STANDARD) return Boolean.FALSE;
+        return null;
     }
 
     public boolean isIdle() {
@@ -233,7 +288,7 @@ public final class YandexVotState {
                 currentPart == that.currentPart &&
                 totalParts == that.totalParts &&
                 requestedLively == that.requestedLively &&
-                receivedLively == that.receivedLively &&
+                receivedVoiceType == that.receivedVoiceType &&
                 status == that.status &&
                 Objects.equals(videoId, that.videoId) &&
                 Objects.equals(videoUrl, that.videoUrl) &&
@@ -246,7 +301,7 @@ public final class YandexVotState {
     @Override
     public int hashCode() {
         return Objects.hash(status, generationId, videoId, videoUrl, translationId,
-                audioUrl, remainingSeconds, currentPart, totalParts, errorMessage, errorCategory, requestedLively, receivedLively);
+                audioUrl, remainingSeconds, currentPart, totalParts, errorMessage, errorCategory, requestedLively, receivedVoiceType);
     }
 
     @Override
@@ -264,7 +319,7 @@ public final class YandexVotState {
                 ", errorMessage='" + errorMessage + '\'' +
                 ", errorCategory='" + errorCategory + '\'' +
                 ", requestedLively=" + requestedLively +
-                ", receivedLively=" + receivedLively +
+                ", receivedVoiceType=" + receivedVoiceType +
                 '}';
     }
 }

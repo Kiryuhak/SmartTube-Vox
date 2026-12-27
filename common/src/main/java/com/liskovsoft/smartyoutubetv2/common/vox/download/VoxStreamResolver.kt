@@ -58,13 +58,46 @@ class DefaultVoxStreamResolver(
             )
         }
 
-        // Выбираем формат с наилучшим совпадением по разрешению и безопасным откатом
+        // Выбираем формат с наилучшим совпадением по разрешению и защитой от тихого занижения
         val fallbackResult = VoxDownloadFallbackPolicy.selectVideoFormat(videoCandidates, qualityPreference)
-            ?: throw VoxDownloadException(
+        if (fallbackResult == null) {
+            if (qualityPreference != VoxQualityPreference.QUALITY_AUTO) {
+                if (qualityPreference == VoxQualityPreference.QUALITY_2160P) {
+                    throw VoxDownloadException(
+                        VoxDownloadErrorCode.NO_FORMAT_2160P,
+                        "Качество 2160p (4K) недоступно для этого видео"
+                    )
+                }
+                val label = when (qualityPreference) {
+                    VoxQualityPreference.QUALITY_1440P -> "1440p"
+                    VoxQualityPreference.QUALITY_1080P -> "1080p"
+                    VoxQualityPreference.QUALITY_720P -> "720p"
+                    VoxQualityPreference.QUALITY_480P -> "480p"
+                    VoxQualityPreference.QUALITY_360P -> "360p"
+                    else -> qualityPreference.label
+                }
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.QUALITY_UNAVAILABLE,
+                    "Качество $label недоступно для этого видео"
+                )
+            }
+            throw VoxDownloadException(
                 VoxDownloadErrorCode.STREAM_UNAVAILABLE,
                 "No compatible video streams found for videoId=$videoId"
             )
+        }
         val selectedFormat = fallbackResult.selected
+
+        // Anti-masquerade check: 720p / 1080p / 1440p cannot masquerade as 2160p
+        if (qualityPreference == VoxQualityPreference.QUALITY_2160P) {
+            val effRes = VoxDownloadFallbackPolicy.getEffectiveResolution(selectedFormat.width, selectedFormat.height)
+            if (effRes < 2160) {
+                throw VoxDownloadException(
+                    VoxDownloadErrorCode.NO_FORMAT_2160P,
+                    "Формат с разрешением ${effRes}p не может маскироваться под 2160p"
+                )
+            }
+        }
 
         val url = selectedFormat.url
             ?: throw VoxDownloadException(VoxDownloadErrorCode.STREAM_UNAVAILABLE, "Video format missing URL")
@@ -139,8 +172,12 @@ class DefaultVoxStreamResolver(
         }
         if (candidates.isEmpty()) return null
 
-        // Исключаем дублированные русские дорожки, если есть оригиналы
-        val nonRussian = candidates.filter { !VotMediaFormatSelector.isRussianFormat(it) && !VotMediaFormatSelector.isDubbedFormat(it) }
+        // Исключаем дублированные и авто-дублированные русские дорожки, если есть оригиналы
+        val nonRussian = candidates.filter {
+            !VotMediaFormatSelector.isRussianFormat(it) &&
+            !VotMediaFormatSelector.isDubbedFormat(it) &&
+            !VotMediaFormatSelector.isAutoDubbedFormat(it)
+        }
         val pool = if (nonRussian.isNotEmpty()) nonRussian else candidates
 
         // Сортируем по максимальному битрейту для лучшего качества звука в MKV

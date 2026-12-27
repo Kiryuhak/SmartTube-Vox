@@ -51,6 +51,13 @@ public class VideoStateService implements ProfileChangeListener {
         return sInstance;
     }
 
+    public static void unhold() {
+        if (sInstance != null) {
+            Utils.removeCallbacks(sInstance.mPersistStateInt);
+            sInstance = null;
+        }
+    }
+
     public List<State> getStates() {
         return mStates;
     }

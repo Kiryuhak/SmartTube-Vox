@@ -144,7 +144,7 @@ public class ScreensaverManager {
             return;
         }
 
-        if (mIsBlocked) {
+        if (mIsBlocked && mMode != MODE_SCREEN_OFF) {
             Log.d(TAG, "Screensaver blocked!");
             return;
         }
@@ -156,13 +156,10 @@ public class ScreensaverManager {
     }
 
     public void doScreenOff() {
-        if (mIsSuspended) {
+        // Ignore suspend if dialog is opened to apply settings immediately
+        if (mIsSuspended && !getAppDialogPresenter().isDialogShown()) {
             return;
         }
-
-        //if (mIsScreenOff) {
-        //    return;
-        //}
 
         // NOTE: disable will create infinite loop
         //disable();
@@ -181,7 +178,7 @@ public class ScreensaverManager {
         // Leave mUnlockInstance queued so the shared registry lock cannot be stranded.
         Utils.removeCallbacks(mDimScreen, mUndimScreen, mTimeoutHandler);
         hideDimOverlay();
-        releaseScreensaver();
+        enableSystemScreensaver();
     }
 
     /**
@@ -189,7 +186,15 @@ public class ScreensaverManager {
      */
     public void resume() {
         mIsSuspended = false;
+        if (mIsBlocked && mMode == MODE_SCREEN_OFF) {
+            doScreenOff();
+            disableSystemScreensaver();
+            return;
+        }
         enable();
+        if (mIsBlocked) {
+            disableSystemScreensaver();
+        }
     }
 
     /**
@@ -333,7 +338,7 @@ public class ScreensaverManager {
         }
 
         PlaybackView playbackView = PlaybackPresenter.instance(activity).getView();
-        return playbackView != null && playbackView.isPlaying();
+        return playbackView != null && !playbackView.isEmbed() && playbackView.isPlaying();
     }
 
     private long getPosition() {
@@ -386,11 +391,19 @@ public class ScreensaverManager {
         mIsScreenOff = false;
     }
 
-    private void releaseScreensaver() {
+    private void enableSystemScreensaver() {
         Activity activity = mActivity.get();
 
         if (activity != null) {
             Helpers.enableScreensaver(activity);
+        }
+    }
+
+    private void disableSystemScreensaver() {
+        Activity activity = mActivity.get();
+
+        if (activity != null) {
+            Helpers.disableScreensaver(activity);
         }
     }
 

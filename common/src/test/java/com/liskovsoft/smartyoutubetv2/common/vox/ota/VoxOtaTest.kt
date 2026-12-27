@@ -67,7 +67,7 @@ class VoxOtaTest {
             VoxReleaseAsset("SmartTube_vot_32.56-vox.7_x86.apk", "https://example.com/x86.apk", 19000000L)
         )
 
-        // Android updater must ignore .wgt and SHA256SUMS.txt
+        // Правило VOX 12 R118: Smart OTA ABI selection выбирает точный ABI или universal при null
         val arm64Selected = VoxReleaseAssetSelector.selectAsset(assets, "arm64-v8a")
         assertNotNull(arm64Selected)
         assertEquals("SmartTube_vot_32.56-vox.7_arm64-v8a.apk", arm64Selected!!.name)
@@ -80,12 +80,20 @@ class VoxOtaTest {
         assertNotNull(x86Selected)
         assertEquals("SmartTube_vot_32.56-vox.7_x86.apk", x86Selected!!.name)
 
-        // Universal fallback when ABI is unknown or null
-        val universalSelected = VoxReleaseAssetSelector.selectAsset(assets, "mips")
-        assertNotNull(universalSelected)
-        assertEquals("SmartTube_vot_32.56-vox.7_universal.apk", universalSelected!!.name)
+        val nullAbiSelected = VoxReleaseAssetSelector.selectAsset(assets, null)
+        assertNotNull(nullAbiSelected)
+        assertEquals("SmartTube_vot_32.56-vox.7_universal.apk", nullAbiSelected!!.name)
 
-        // Finding SHA256SUMS.txt
+        // Если выбран UNIVERSAL, а universal APK отсутствует — никакого fallback на ABI-специфичные файлы!
+        val assetsWithoutUniversal = listOf(
+            VoxReleaseAsset("SmartTube_vot_32.56-vox.7_armeabi-v7a.apk", "https://example.com/armv7.apk", 18000000L),
+            VoxReleaseAsset("SmartTube_vot_32.56-vox.7_arm64-v8a.apk", "https://example.com/arm64.apk", 19000000L),
+            VoxReleaseAsset("SmartTube_vot_32.56-vox.7_x86.apk", "https://example.com/x86.apk", 19000000L)
+        )
+        val rejectedAsset = VoxReleaseAssetSelector.selectAsset(assetsWithoutUniversal, VoxApkVariant.UNIVERSAL, listOf("arm64-v8a"))
+        org.junit.Assert.assertNull(rejectedAsset)
+
+        // Поиск SHA256SUMS.txt
         val sumsAsset = VoxReleaseAssetSelector.findSha256SumsAsset(assets)
         assertNotNull(sumsAsset)
         assertEquals("SHA256SUMS.txt", sumsAsset!!.name)
@@ -166,5 +174,34 @@ class VoxOtaTest {
             assertFalse(ex.userMessageRu.contains("Exception"))
             assertTrue(ex.userMessageRu.isNotBlank())
         }
+    }
+
+    @Test
+    fun testDualCompatibleManifestParsing() {
+        val json = """
+        {
+          "package": {
+            "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.56-vox.9.2/SmartTube_vot_32.56-vox.9.2-rc.13_universal.apk",
+            "downloadUrlList_x86": [
+              "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.56-vox.9.2/SmartTube_vot_32.56-vox.9.2-rc.13_x86.apk"
+            ]
+          },
+          "32.56-vox.9.2": {
+            "versionCode": 2446032,
+            "prerelease": false,
+            "downloadUrl": "https://github.com/Kiryuhak/SmartTube-Vox/releases/download/v32.56-vox.9.2/SmartTube_vot_32.56-vox.9.2-rc.13_universal.apk",
+            "changelog": [
+              "Line 1",
+              "Line 2"
+            ]
+          }
+        }
+        """.trimIndent()
+
+        val parsed = VoxOtaReleaseParser.parseRelease(json, isBetaChannel = false, currentVersion = "32.56-vox.9.1", installedVersionCode = 2446016L)
+        assertEquals("32.56-vox.9.2", parsed.versionName)
+        assertEquals(2446032L, parsed.versionCode)
+        assertEquals(1, parsed.assets.size)
+        assertEquals(2, parsed.changelog.size)
     }
 }

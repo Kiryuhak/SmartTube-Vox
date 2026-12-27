@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Turquoise circle centered at (12, 12), radius 10 -->
+    <path
+        android:fillColor="@color/vot_hud_primary_accent"
+        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2z" />
+    <!-- Symmetric white dual sync arrows centered at (12, 12), circular arcs r_out=5.5 r_in=4.0 -->
+    <path
+        android:fillColor="@color/vot_hud_primary_text"
+        android:pathData="M8.11,15.89A5.5,5.5 0 0,1 12,6.5V5.25L14.5,7.25L12,9.25V8.0A4.0,4.0 0 0,0 9.17,14.83ZM15.89,8.11A5.5,5.5 0 0,1 12,17.5V18.75L9.5,16.75L12,14.75V16.0A4.0,4.0 0 0,0 14.83,9.17Z" />
+</vector>

@@ -58,6 +58,21 @@ public class LiveDashManifestParser extends DashManifestParser {
             return;
         }
 
+        // Reject stale out-of-order dynamic manifest updates so they cannot regress the active window.
+        if (mOldManifest != null && mOldManifest.dynamic && newManifest.dynamic
+                && mOldManifest.publishTimeMs > 0 && newManifest.publishTimeMs > 0
+                && newManifest.publishTimeMs < mOldManifest.publishTimeMs) {
+            return;
+        }
+
+        // Standard MPEG-DASH dynamic SegmentList (without SegmentTimeline) or SegmentTemplate
+        // manages its own startNumber/PTO sliding window; do not rewrite startNumber=0/PTO=0.
+        if (isStandardSlidingManifestWithoutTimeline(newManifest)) {
+            mOldManifest = newManifest;
+            mOldSegmentNum = getLastSegmentNum(newManifest);
+            return;
+        }
+
         // Optimize ram usage on short streams (< 2 hours)
         if (getFirstSegmentNum(newManifest) == 0) { // Short stream. No need to do something special.
             mOldManifest = newManifest;
@@ -122,6 +137,37 @@ public class LiveDashManifestParser extends DashManifestParser {
         //mManifest.timeShiftBufferDepthMs += (newSegmentNum - oldSegmentNum) * 5_000;
     }
 
+    private static boolean isStandardSlidingManifestWithoutTimeline(DashManifest manifest) {
+        if (manifest == null || manifest.getPeriodCount() == 0) {
+            return false;
+        }
+        Period period = manifest.getPeriod(0);
+        if (period.adaptationSets == null || period.adaptationSets.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < period.adaptationSets.size(); i++) {
+            List<Representation> reps = period.adaptationSets.get(i).representations;
+            if (reps == null) {
+                continue;
+            }
+            for (int j = 0; j < reps.size(); j++) {
+                Representation rep = reps.get(j);
+                if (!(rep instanceof MultiSegmentRepresentation)) {
+                    continue;
+                }
+                Object segBase = Helpers.getField(rep, "segmentBase");
+                if (!(segBase instanceof SegmentList)) {
+                    return true;
+                }
+                Object timeline = Helpers.getField(segBase, "segmentTimeline");
+                if (timeline == null) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void appendRepresentation(Representation oldRepresentation, Representation newRepresentation, long segmentNumShift) {
         if (segmentNumShift <= 0) {
             return;
@@ -144,25 +190,52 @@ public class LiveDashManifestParser extends DashManifestParser {
         //List<RangedUri> newMediaSegments = newSegmentList.mediaSegments;
         List<RangedUri> newMediaSegments = (List<RangedUri>) Helpers.getField(newSegmentList, "mediaSegments");
 
-        oldMediaSegments.addAll(
-                newMediaSegments.subList(newMediaSegments.size() - (int) segmentNumShift, newMediaSegments.size()));
+        if (segmentNumShift > newMediaSegments.size()) {
+            return;
+        }
+        int tailCount = (int) segmentNumShift;
+        int startIdx = newMediaSegments.size() - tailCount;
+        List<RangedUri> candidates = newMediaSegments.subList(startIdx, newMediaSegments.size());
+        List<SegmentTimelineElement> newSegmentTimeline = (List<SegmentTimelineElement>) Helpers.getField(newSegmentList, "segmentTimeline");
+        boolean hasMatchingNewTimeline = newSegmentTimeline != null && newSegmentTimeline.size() == newMediaSegments.size();
+
+        List<RangedUri> toAddSegs = new ArrayList<>();
+        List<SegmentTimelineElement> toAddTimeline = new ArrayList<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            RangedUri candidate = candidates.get(i);
+            if (!oldMediaSegments.contains(candidate)) {
+                toAddSegs.add(candidate);
+                if (hasMatchingNewTimeline) {
+                    toAddTimeline.add(newSegmentTimeline.get(startIdx + i));
+                }
+            }
+        }
+        if (toAddSegs.isEmpty()) {
+            return;
+        }
+        oldMediaSegments.addAll(toAddSegs);
 
         // TODO: modified
         //List<SegmentTimelineElement> oldSegmentTimeline = oldSegmentList.segmentTimeline;
         List<SegmentTimelineElement> oldSegmentTimeline = (List<SegmentTimelineElement>) Helpers.getField(oldSegmentList, "segmentTimeline");
 
         // segmentTimeline is the same for all segments
-        if (oldMediaSegments.size() != oldSegmentTimeline.size()) {
-            SegmentTimelineElement lastTimeline = oldSegmentTimeline.get(oldSegmentTimeline.size() - 1);
-            // TODO: modified
-            //long lastTimelineDuration = lastTimeline.duration;
-            long lastTimelineDuration = (Long) Helpers.getField(lastTimeline, "duration");
-            // TODO: modified
-            //long lastTimelineStartTime = lastTimeline.startTime;
-            long lastTimelineStartTime = (Long) Helpers.getField(lastTimeline, "startTime");
+        if (oldSegmentTimeline != null && !oldSegmentTimeline.isEmpty()
+                && oldMediaSegments != null && oldMediaSegments.size() != oldSegmentTimeline.size()) {
+            if (hasMatchingNewTimeline && toAddTimeline.size() == toAddSegs.size()) {
+                oldSegmentTimeline.addAll(toAddTimeline);
+            } else {
+                SegmentTimelineElement lastTimeline = oldSegmentTimeline.get(oldSegmentTimeline.size() - 1);
+                // TODO: modified
+                //long lastTimelineDuration = lastTimeline.duration;
+                long lastTimelineDuration = (Long) Helpers.getField(lastTimeline, "duration");
+                // TODO: modified
+                //long lastTimelineStartTime = lastTimeline.startTime;
+                long lastTimelineStartTime = (Long) Helpers.getField(lastTimeline, "startTime");
 
-            for (int i = 1; i <= segmentNumShift; i++) {
-                oldSegmentTimeline.add(new SegmentTimelineElement(lastTimelineStartTime + (lastTimelineDuration * i), lastTimelineDuration));
+                for (int i = 1; i <= toAddSegs.size(); i++) {
+                    oldSegmentTimeline.add(new SegmentTimelineElement(lastTimelineStartTime + (lastTimelineDuration * i), lastTimelineDuration));
+                }
             }
 
             //oldSegmentTimeline.addAll(
@@ -270,7 +343,8 @@ public class LiveDashManifestParser extends DashManifestParser {
         List<SegmentTimelineElement> oldSegmentTimeline = (List<SegmentTimelineElement>) Helpers.getField(oldSegmentList, "segmentTimeline");
 
         // segmentTimeline is the same for all segments
-        if (oldMediaSegments.size() != oldSegmentTimeline.size()) {
+        if (oldSegmentTimeline != null && !oldSegmentTimeline.isEmpty()
+                && oldMediaSegments != null && oldMediaSegments.size() != oldSegmentTimeline.size()) {
             SegmentTimelineElement lastTimeline = oldSegmentTimeline.get(oldSegmentTimeline.size() - 1);
             long lastTimelineDuration = (Long) Helpers.getField(lastTimeline, "duration");
             long lastTimelineStartTime = (Long) Helpers.getField(lastTimeline, "startTime");

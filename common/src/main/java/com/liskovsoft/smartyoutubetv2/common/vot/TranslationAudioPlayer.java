@@ -5,18 +5,26 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 
+import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.ExoPlaybackException;
 import com.google.android.exoplayer2.ExoPlayerFactory;
 import com.google.android.exoplayer2.PlaybackParameters;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.audio.AudioProcessor;
 import com.google.android.exoplayer2.source.ExtractorMediaSource;
+import com.google.android.exoplayer2.trackselection.DefaultTrackSelector;
 import com.google.android.exoplayer2.upstream.DefaultDataSourceFactory;
+import com.google.android.exoplayer2.upstream.DefaultHttpDataSourceFactory;
 import com.google.android.exoplayer2.util.Util;
 import com.liskovsoft.sharedutils.mylogger.Log;
+import com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioBooster;
+import com.liskovsoft.smartyoutubetv2.common.vox.audio.VoxAudioLevelProcessor;
 
 public class TranslationAudioPlayer implements Player.EventListener {
     private static final String TAG = TranslationAudioPlayer.class.getSimpleName();
+    public static final int CONNECT_TIMEOUT_MS = 15_000;
+    public static final int READ_TIMEOUT_MS = 15_000;
 
     public interface PlaybackCallback {
         void onPrepared();
@@ -25,6 +33,8 @@ public class TranslationAudioPlayer implements Player.EventListener {
     }
 
     private final Context mContext;
+    private final VoxAudioLevelProcessor mLevelProcessor = new VoxAudioLevelProcessor();
+    private final VoxAudioBooster mBooster = new VoxAudioBooster(false, 100);
     private SimpleExoPlayer mPlayer;
     private int mSessionId;
     @Nullable
@@ -36,6 +46,19 @@ public class TranslationAudioPlayer implements Player.EventListener {
         mContext = context.getApplicationContext();
     }
 
+    public VoxAudioLevelProcessor getAudioLevelProcessor() {
+        return mLevelProcessor;
+    }
+
+    public VoxAudioBooster getAudioBooster() {
+        return mBooster;
+    }
+
+    public void configureBooster(boolean enabled, int boostPercent) {
+        mBooster.setEnabled(enabled);
+        mBooster.setBoostPercent(boostPercent);
+    }
+
     public void prepare(int sessionId, String url, float speed, PlaybackCallback callback) {
         release();
         mSessionId = sessionId;
@@ -45,13 +68,32 @@ public class TranslationAudioPlayer implements Player.EventListener {
 
         Log.i(TAG, "VOT_AUDIO session=" + mSessionId + " create");
         String userAgent = Util.getUserAgent(mContext, "SmartTubeVOT");
-        DefaultDataSourceFactory dataSourceFactory = new DefaultDataSourceFactory(mContext, userAgent);
+        DefaultHttpDataSourceFactory httpDataSourceFactory = new DefaultHttpDataSourceFactory(
+                userAgent,
+                null,
+                CONNECT_TIMEOUT_MS,
+                READ_TIMEOUT_MS,
+                true // allowCrossProtocolRedirects
+        );
+        DefaultDataSourceFactory dataSourceFactory = new DefaultDataSourceFactory(
+                mContext,
+                null,
+                httpDataSourceFactory
+        );
         ExtractorMediaSource mediaSource = new ExtractorMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(new VoxTranslationLoadErrorHandlingPolicy())
                 .createMediaSource(Uri.parse(url));
-        Log.i(TAG, "VOT_AUDIO session=" + mSessionId + " source_set");
+        Log.i(TAG, "VOT_AUDIO session=" + mSessionId + " source_set url=" + url);
 
-        mPlayer = ExoPlayerFactory.newSimpleInstance(mContext);
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(mContext) {
+            @Override
+            protected AudioProcessor[] buildAudioProcessors() {
+                return new AudioProcessor[] { mLevelProcessor };
+            }
+        };
+        mPlayer = ExoPlayerFactory.newSimpleInstance(mContext, renderersFactory, new DefaultTrackSelector());
         mPlayer.addListener(this);
+        mPlayer.addAudioListener(mBooster);
 
         // Silent pre-buffer barrier: volume is 0 until initial seek completes
         mPlayer.setVolume(0f);
@@ -98,7 +140,8 @@ public class TranslationAudioPlayer implements Player.EventListener {
     }
 
     public boolean isPlaying() {
-        return mIsPlaying && mPlayer != null && mPlayer.getPlayWhenReady();
+        return mIsPlaying && mPlayer != null && mPlayer.getPlayWhenReady()
+                && mPlayer.getPlaybackState() == Player.STATE_READY;
     }
 
     public void seekTo(long positionMs) {
@@ -110,6 +153,14 @@ public class TranslationAudioPlayer implements Player.EventListener {
 
     public long getPositionMs() {
         return mPlayer != null ? mPlayer.getCurrentPosition() : 0;
+    }
+
+    public long getBufferedPositionMs() {
+        return mPlayer != null ? mPlayer.getBufferedPosition() : 0;
+    }
+
+    public boolean isBuffering() {
+        return mPlayer != null && mPlayer.getPlaybackState() == Player.STATE_BUFFERING;
     }
 
     public void pause() {
@@ -126,12 +177,15 @@ public class TranslationAudioPlayer implements Player.EventListener {
 
     public void release() {
         mCallback = null;
+        mBooster.release();
         if (mPlayer != null) {
             Log.i(TAG, "VOT_AUDIO session=" + mSessionId + " release");
+            mPlayer.removeAudioListener(mBooster);
             mPlayer.removeListener(this);
             mPlayer.release();
             mPlayer = null;
         }
+        mLevelProcessor.reset();
         mIsPrepared = false;
         mIsPlaying = false;
     }
